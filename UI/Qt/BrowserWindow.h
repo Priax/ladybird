@@ -341,6 +341,7 @@ public slots:
     void open_previous_tab();
     void show_all_tabs();
     void move_focus_between_chrome_and_page();
+    void focus_page();
     void open_file();
     void show_find_in_page();
     void enter_fullscreen();

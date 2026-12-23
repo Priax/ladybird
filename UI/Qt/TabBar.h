@@ -25,6 +25,7 @@
 #include <UI/Qt/PageHost.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TabAccessibility.h>
 #include <UI/Qt/TabOutline.h>
 #include <UI/Qt/WindowToolbar.h>
 
@@ -88,7 +89,9 @@ enum class TabLayout : u8 {
     VerticalExpanded,
 };
 
-class TabBar final : public QTabBar {
+class TabBar final
+    : public QTabBar
+    , public PaintedItems {
     Q_OBJECT
 
 public:
@@ -166,6 +169,10 @@ public:
     QList<TabOutline::Key> tabs_in_group(int group) const;
     void close_tabs(QList<TabOutline::Key> const&);
     void move_tabs_to_new_window(QList<TabOutline::Key> const&);
+    // Asks for the name of a group for the selected tabs, or for the current one.
+    void group_selected_tabs();
+    // Vertical tabs can be used with the keyboard once they have the focus.
+    bool takes_keyboard_focus() const;
     // The tabs selected together with Ctrl or Shift, in the order of the strip, or none.
     QList<TabOutline::Key> selected_tabs() const;
     // Selects the nearest tab that isn't among these if the current one is, so that none of them loads as they leave.
@@ -212,6 +219,26 @@ private:
     virtual void mouseMoveEvent(QMouseEvent*) override;
     virtual void mouseReleaseEvent(QMouseEvent*) override;
     virtual void wheelEvent(QWheelEvent*) override;
+    virtual void keyPressEvent(QKeyEvent*) override;
+    virtual void focusInEvent(QFocusEvent*) override;
+    virtual void focusOutEvent(QFocusEvent*) override;
+
+    // An item is either a tab, whose ID is its key, or the header of a group, whose ID is the group's made negative.
+    virtual QString painted_items_name() const override;
+    virtual QList<PaintedItems::Id> painted_items() const override;
+    virtual std::optional<PaintedItems::Item> painted_item(PaintedItems::Id) const override;
+    virtual PaintedItems::Id focused_painted_item() const override;
+    virtual void act_on_painted_item(PaintedItems::Id, PaintedItems::Action) override;
+    // The items in view, from top to bottom, that the arrow keys go through.
+    QList<PaintedItems::Id> shown_items() const;
+    Tab* tab_of_item(PaintedItems::Id) const;
+    int row_of_item(PaintedItems::Id) const;
+    QRect item_rect(PaintedItems::Id) const;
+    void focus_item(PaintedItems::Id);
+    bool press_key_on_item(QKeyEvent const&);
+    void set_row_folded(int row, bool folded);
+    void show_item_menu(PaintedItems::Id, QPoint global_position);
+    void paint_focus_ring(QPainter&);
 
     // How far a tab moves, and how much it grows, while tabs make way for a dragged tab.
     struct TabShift {
@@ -345,6 +372,8 @@ private:
     void set_hovered_tab_index(int);
     qreal loading_ring_opacity(int index) const;
     void ensure_tab_visible(int index);
+    void ensure_row_visible(int row);
+    void scroll_to_show(int tab_top);
     struct TabButtons {
         TabBarButton* close { nullptr };
         TabBarButton* audio { nullptr };
@@ -440,6 +469,9 @@ private:
     QPoint m_tab_drag_card_offset;
     QObject* m_strip_drag_cancellation_filter { nullptr };
     QPointer<QMenu> m_created_sidebar_menu;
+    PaintedItems::Id m_focused_item { 0 };
+    QList<PaintedItems::Id> m_announced_items;
+    PaintedItems::Id m_announced_focus { 0 };
     QSet<TabOutline::Key> m_selected_tabs;
     TabOutline::Key m_selection_anchor { 0 };
     // Pressing one of the selected tabs can start to drag them all, so they stay selected until the button is released.

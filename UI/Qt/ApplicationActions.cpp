@@ -180,6 +180,7 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
         view_menu->addAction(m_open_previous_tab_action);
         view_menu->addAction(m_open_next_panel_action);
         view_menu->addAction(m_open_previous_panel_action);
+        view_menu->addAction(m_group_tabs_action);
         view_menu->addAction(m_search_tabs_action);
         view_menu->addSeparator();
 
@@ -253,6 +254,7 @@ void Application::add_global_application_actions(QWidget& parent)
     parent.addAction(m_open_previous_tab_action);
     parent.addAction(m_open_next_panel_action);
     parent.addAction(m_open_previous_panel_action);
+    parent.addAction(m_group_tabs_action);
     parent.addAction(m_search_tabs_action);
     parent.addAction(m_move_focus_action);
     parent.addAction(m_open_file_action);
@@ -323,6 +325,7 @@ void Application::for_each_application_shortcut(Function<void(QAction*, QList<QK
                                       });
     visit(m_open_next_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Down) });
     visit(m_open_previous_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Up) });
+    visit(m_group_tabs_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_G) });
     visit(m_search_tabs_action, { QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A) });
     visit(m_open_file_action, { QKeySequence(QKeySequence::StandardKey::Open) });
 #if defined(AK_OS_MACOS)
@@ -495,6 +498,11 @@ void Application::create_application_actions(PageOptions const& options)
             window->tab_widget().tab_bar()->step_panel(1, TabBar::StepsAround::Yes);
     });
 
+    m_group_tabs_action = make_action("&Group Selected Tabs…"sv, [this]() {
+        if (auto* window = active_window_if_any())
+            window->tab_widget().tab_bar()->group_selected_tabs();
+    });
+
     m_open_previous_panel_action = make_action("Open Previous Tab Pa&nel"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->tab_widget().tab_bar()->step_panel(-1, TabBar::StepsAround::Yes);
@@ -548,7 +556,7 @@ void Application::create_application_actions(PageOptions const& options)
             tab->focus_location_editor();
     });
 
-    m_move_focus_action = make_action("Move &Focus Between Toolbar and Page"sv, [this]() {
+    m_move_focus_action = make_action("Move &Focus Between Toolbar, Tabs and Page"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->move_focus_between_chrome_and_page();
     });

@@ -154,7 +154,10 @@ static constexpr int OUTLINE_DRAG_LEVEL_DISTANCE = 18;
 static constexpr int PANEL_OPEN_ON_DRAG_DELAY_MS = 450;
 static constexpr int SELECT_LAST_TAB_DELAY_MS = 180;
 static constexpr int TAB_DRAG_ICON_CARD_SIZE = 30;
-static constexpr int TAB_DRAG_COUNT_ROOM = 7;
+static constexpr int TAB_DRAG_BADGE_HEIGHT = 16;
+static constexpr int TAB_DRAG_BADGE_FONT_SIZE = 10;
+static constexpr qreal OUTLINE_GROUP_FILL_OPACITY = 0.22;
+static constexpr int FOCUS_RING_WIDTH = 2;
 static constexpr qreal SELECTED_TOGETHER_OPACITY = 0.30;
 // Below and beside the pointer, so as not to cover the panel button that it is on.
 static constexpr QPoint TAB_DRAG_ICON_CARD_OFFSET { 10, 8 };
@@ -1261,7 +1264,304 @@ bool TabBar::event(QEvent* event)
     if (event->type() == QEvent::Show)
         update_loading_ring_animation();
 
+    // NB: Escape is also the shortcut that stops loading the page.
+    if (event->type() == QEvent::ShortcutOverride && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape && takes_keyboard_focus()) {
+        event->accept();
+        return true;
+    }
+
     return QTabBar::event(event);
+}
+
+bool TabBar::takes_keyboard_focus() const
+{
+    return tab_layout() != TabLayout::Horizontal && isVisible() && count() > 0;
+}
+
+void TabBar::focusInEvent(QFocusEvent* event)
+{
+    QTabBar::focusInEvent(event);
+    // NB: The focus also comes back here from a menu or a dialog, and then stays on the item it was on.
+    if (event->reason() == Qt::ShortcutFocusReason)
+        m_focused_item = 0;
+    if (takes_keyboard_focus())
+        focus_item(focused_painted_item());
+}
+
+void TabBar::focusOutEvent(QFocusEvent* event)
+{
+    QTabBar::focusOutEvent(event);
+    update();
+}
+
+void TabBar::keyPressEvent(QKeyEvent* event)
+{
+    if (!takes_keyboard_focus())
+        QTabBar::keyPressEvent(event);
+    else if (press_key_on_item(*event))
+        event->accept();
+    else
+        event->ignore();
+}
+
+bool TabBar::press_key_on_item(QKeyEvent const& event)
+{
+    auto const items = shown_items();
+    auto item = focused_painted_item();
+    auto position = items.indexOf(item);
+    if (position < 0)
+        return false;
+    auto* tab = tab_of_item(item);
+    auto row = row_of_item(item);
+    auto can_fold = row >= 0 && (!tab || m_outline_rows[row].has_children);
+    auto is_folded = can_fold && m_outline_rows[row].folded;
+    auto* browser_window = qobject_cast<BrowserWindow*>(window());
+
+    auto move_to = [&](qsizetype target) {
+        auto next = items[clamp<qsizetype>(target, 0, items.size() - 1)];
+        if (auto* next_tab = tab_of_item(next); next_tab && !next_tab->is_pinned() && event.modifiers().testFlag(Qt::ShiftModifier))
+            select_tabs_up_to(*next_tab, false);
+        focus_item(next);
+    };
+
+    switch (event.key()) {
+    case Qt::Key_Up:
+        move_to(position - 1);
+        return true;
+    case Qt::Key_Down:
+        move_to(position + 1);
+        return true;
+    case Qt::Key_Home:
+        move_to(0);
+        return true;
+    case Qt::Key_End:
+        move_to(items.size() - 1);
+        return true;
+    case Qt::Key_Right:
+        if (is_folded)
+            set_row_folded(row, false);
+        else if (can_fold)
+            move_to(position + 1);
+        return true;
+    case Qt::Key_Left:
+        if (can_fold && !is_folded)
+            set_row_folded(row, true);
+        else if (auto parent = tab ? m_outline.parent_of(outline_key(tab)) : 0)
+            focus_item(static_cast<PaintedItems::Id>(parent));
+        else if (auto group = tab ? m_outline.group_of(outline_key(tab)) : 0)
+            focus_item(-static_cast<PaintedItems::Id>(group));
+        return true;
+    case Qt::Key_Space:
+        if (tab && !tab->is_pinned() && event.modifiers().testFlag(Qt::ControlModifier)) {
+            toggle_selected_tab(*tab);
+            update();
+        } else {
+            act_on_painted_item(item, PaintedItems::Action::Press);
+        }
+        return true;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        act_on_painted_item(item, PaintedItems::Action::Press);
+        if (tab && browser_window)
+            browser_window->focus_page();
+        return true;
+    case Qt::Key_F2:
+        if (!tab)
+            rename_group(*this, static_cast<int>(-item));
+        return true;
+    case Qt::Key_Escape:
+        if (!m_selected_tabs.isEmpty())
+            clear_selected_tabs();
+        else if (browser_window)
+            browser_window->focus_page();
+        return true;
+    default:
+        return false;
+    }
+}
+
+void TabBar::set_row_folded(int row, bool folded)
+{
+    auto const entry = m_outline_rows[row];
+    if (entry.folded == folded)
+        return;
+    if (entry.kind == TabOutline::Row::Kind::Group) {
+        toggle_group(entry.group);
+        return;
+    }
+    auto key = outline_order()[entry.position];
+    m_outline.set_folded(key, folded);
+    outline_changed();
+    painted_item_fold_changed(*this, static_cast<PaintedItems::Id>(key));
+}
+
+void TabBar::group_selected_tabs()
+{
+    auto tabs = selected_tabs();
+    if (auto* current = m_tab_widget ? m_tab_widget->tab(currentIndex()) : nullptr; tabs.isEmpty() && current && !current->is_pinned())
+        tabs.append(outline_key(current));
+    if (!tabs.isEmpty() && tab_layout() != TabLayout::Horizontal)
+        ask_for_group(*this, tabs);
+}
+
+QString TabBar::painted_items_name() const
+{
+    return "Tabs";
+}
+
+QList<PaintedItems::Id> TabBar::shown_items() const
+{
+    QList<PaintedItems::Id> items;
+    auto fixed_count = tab_layout() == TabLayout::Horizontal ? count() : pinned_tab_count();
+    for (int index = 0; index < fixed_count; ++index)
+        items.append(static_cast<PaintedItems::Id>(outline_key(m_tab_widget->tab(index))));
+    if (tab_layout() == TabLayout::Horizontal)
+        return items;
+    auto const order = outline_order();
+    for (auto const& row : m_outline_rows)
+        items.append(row.kind == TabOutline::Row::Kind::Group ? -static_cast<PaintedItems::Id>(row.group) : static_cast<PaintedItems::Id>(order.value(row.position)));
+    return items;
+}
+
+// NB: QTabBar reports the tab it selects by its index, so all of the tabs come first, even those that have no row.
+QList<PaintedItems::Id> TabBar::painted_items() const
+{
+    QList<PaintedItems::Id> items;
+    if (!m_tab_widget)
+        return items;
+    for (int index = 0; index < count(); ++index)
+        items.append(static_cast<PaintedItems::Id>(outline_key(m_tab_widget->tab(index))));
+    if (tab_layout() == TabLayout::Horizontal)
+        return items;
+    for (auto const& row : m_outline_rows) {
+        if (row.kind == TabOutline::Row::Kind::Group)
+            items.append(-static_cast<PaintedItems::Id>(row.group));
+    }
+    return items;
+}
+
+Tab* TabBar::tab_of_item(PaintedItems::Id item) const
+{
+    for (int index = 0; m_tab_widget && item > 0 && index < count(); ++index) {
+        if (auto* tab = m_tab_widget->tab(index); static_cast<PaintedItems::Id>(outline_key(tab)) == item)
+            return tab;
+    }
+    return nullptr;
+}
+
+int TabBar::row_of_item(PaintedItems::Id item) const
+{
+    if (tab_layout() == TabLayout::Horizontal)
+        return -1;
+    return item > 0 ? m_outline_row_by_tab.value(static_cast<TabOutline::Key>(item), -1) : outline_row_of_group(static_cast<int>(-item));
+}
+
+QRect TabBar::item_rect(PaintedItems::Id item) const
+{
+    if (auto* tab = tab_of_item(item))
+        return visual_tab_rect(m_tab_widget->index_of(tab));
+    auto row = item < 0 ? row_of_item(item) : -1;
+    return row < 0 ? QRect {} : outline_row_rect(row, pinned_region());
+}
+
+std::optional<PaintedItems::Item> TabBar::painted_item(PaintedItems::Id id) const
+{
+    auto* tab = tab_of_item(id);
+    auto const* group = id < 0 ? m_outline.group(static_cast<int>(-id)) : nullptr;
+    if (!tab && !group)
+        return {};
+
+    PaintedItems::Item item;
+    item.rect = item_rect(id);
+    item.has_menu = true;
+    auto const shown = shown_items();
+    if (auto position = shown.indexOf(id); position >= 0) {
+        item.position = static_cast<int>(position) + 1;
+        item.item_count = static_cast<int>(shown.size());
+    }
+    auto row = row_of_item(id);
+    if (row >= 0 && (group || m_outline_rows[row].has_children)) {
+        item.state.expandable = true;
+        item.state.expanded = !m_outline_rows[row].folded;
+        item.state.collapsed = m_outline_rows[row].folded;
+    }
+
+    if (group) {
+        auto tab_count = tabs_in_group(group->id).size();
+        auto color = outline_color_name(group->color);
+        item.name = QStringLiteral("%1, %2, %3").arg(group->name, color.isEmpty() ? QStringLiteral("group") : QStringLiteral("%1 group").arg(color.toLower()), tab_count == 1 ? QStringLiteral("1 tab") : QStringLiteral("%1 tabs").arg(tab_count));
+        item.level = 1;
+        return item;
+    }
+
+    auto key = outline_key(tab);
+    item.role = QAccessible::PageTab;
+    item.name = tab->title();
+    item.state.selectable = true;
+    item.state.selected = m_tab_widget->index_of(tab) == currentIndex() || m_selected_tabs.contains(key);
+    if (tab->is_pinned()) {
+        item.description = "Pinned";
+        return item;
+    }
+    if (tab_layout() == TabLayout::Horizontal)
+        return item;
+    if (row >= 0)
+        item.level = m_outline_rows[row].level + 1;
+    if (auto* parent = tab_of_item(static_cast<PaintedItems::Id>(m_outline.parent_of(key))))
+        item.description = QStringLiteral("Below %1").arg(parent->title());
+    else if (auto const* own_group = m_outline.group(m_outline.group_of(key)))
+        item.description = QStringLiteral("In group %1").arg(own_group->name);
+    return item;
+}
+
+PaintedItems::Id TabBar::focused_painted_item() const
+{
+    if (!hasFocus() || !m_tab_widget)
+        return 0;
+    auto const items = shown_items();
+    if (items.contains(m_focused_item))
+        return m_focused_item;
+    auto current = static_cast<PaintedItems::Id>(outline_key(m_tab_widget->tab(currentIndex())));
+    return items.contains(current) ? current : items.value(0);
+}
+
+void TabBar::act_on_painted_item(PaintedItems::Id item, PaintedItems::Action action)
+{
+    if (action == PaintedItems::Action::ShowMenu)
+        show_item_menu(item, mapToGlobal(item_rect(item).center()));
+    else if (auto* tab = tab_of_item(item))
+        setCurrentIndex(m_tab_widget->index_of(tab));
+    else
+        toggle_group(static_cast<int>(-item));
+}
+
+void TabBar::focus_item(PaintedItems::Id item)
+{
+    if (!item)
+        return;
+    m_focused_item = item;
+    if (auto* tab = tab_of_item(item))
+        ensure_tab_visible(m_tab_widget->index_of(tab));
+    else if (auto row = row_of_item(item); row >= 0)
+        ensure_row_visible(row);
+    update();
+    m_announced_focus = item;
+    painted_item_focused(*this, item);
+}
+
+void TabBar::paint_focus_ring(QPainter& painter)
+{
+    auto item = focused_painted_item();
+    auto rect = QRectF(item_rect(item));
+    if (!item || rect.isEmpty() || m_strip_drag_card)
+        return;
+    auto is_collapsed = tab_layout() == TabLayout::VerticalCollapsed;
+    auto shape = is_collapsed ? collapsed_vertical_tab_shape_rect(rect) : tab_card_shape_rect(rect);
+    auto radius = is_collapsed ? COLLAPSED_VERTICAL_TAB_RADIUS : VERTICAL_TAB_RADIUS;
+    painter.setClipping(false);
+    painter.setPen(QPen(Theme::accent(), FOCUS_RING_WIDTH));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(shape.adjusted(1, 1, -1, -1), radius - 1, radius - 1);
 }
 
 Optional<ToolTipContent> TabBar::tooltip_at(QPoint position) const
@@ -1681,8 +1981,10 @@ void TabBar::paintEvent(QPaintEvent*)
     m_tabs_with_cut_titles = AK::move(tabs_with_cut_titles);
 
     painter.setClipping(false);
-    if (is_vertical)
+    if (is_vertical) {
         paint_outline(painter, region, unpinned_clip, tab_text_color);
+        paint_focus_ring(painter);
+    }
     // While the strip scrolls, it fades out at each end that has more tabs beyond it.
     if (!is_vertical) {
         auto strip = ChromeStyle::chrome_tab_strip_background(Theme::chrome_palette(*this));
@@ -1713,8 +2015,14 @@ void TabBar::contextMenuEvent(QContextMenuEvent* event)
     if (!m_tab_widget)
         return;
 
+    if (event->reason() == QContextMenuEvent::Keyboard) {
+        if (auto item = focused_painted_item())
+            show_item_menu(item, mapToGlobal(item_rect(item).center()));
+        return;
+    }
+
     if (auto row = outline_row_at(event->pos()); row >= 0 && m_outline_rows[row].kind == TabOutline::Row::Kind::Group) {
-        show_group_menu(*this, m_outline_rows[row].group, event->globalPos());
+        show_item_menu(-static_cast<PaintedItems::Id>(m_outline_rows[row].group), event->globalPos());
         return;
     }
 
@@ -1723,15 +2031,23 @@ void TabBar::contextMenuEvent(QContextMenuEvent* event)
         show_window_context_menu(*this, event->globalPos());
         return;
     }
+    show_item_menu(static_cast<PaintedItems::Id>(outline_key(m_tab_widget->tab(tab_index))), event->globalPos());
+}
 
+void TabBar::show_item_menu(PaintedItems::Id item, QPoint global_position)
+{
+    auto* tab = tab_of_item(item);
+    if (!tab) {
+        show_group_menu(*this, static_cast<int>(-item), global_position);
+        return;
+    }
     m_pressed_tab = nullptr;
-    if (auto* tab = m_tab_widget->tab(tab_index); tab && m_selected_tabs.size() > 1 && m_selected_tabs.contains(outline_key(tab))) {
-        show_selected_tabs_menu(*this, event->globalPos());
+    if (m_selected_tabs.size() > 1 && m_selected_tabs.contains(outline_key(tab))) {
+        show_selected_tabs_menu(*this, global_position);
         return;
     }
     clear_selected_tabs();
-    if (auto* tab = m_tab_widget->tab(tab_index))
-        execute_sidebar_menu(*tab->context_menu(), event->globalPos());
+    execute_sidebar_menu(*tab->context_menu(), global_position);
 }
 
 // NB: A menu deleted as soon as it closes takes along the record Qt keeps of the widget last under the pointer. If a
@@ -2599,23 +2915,16 @@ qreal TabBar::tab_drag_card_radius() const
     VERIFY_NOT_REACHED();
 }
 
-// A tab dragged along the outline shows as its icon, which leaves the rows and panels under the pointer in view.
+// A tab dragged along the outline shows as its icon, and a group as its initial, which leaves the rows and panels under
+// the pointer in view.
 bool TabBar::drags_icon_only(int index) const
 {
-    return tab_layout() != TabLayout::Horizontal && !m_dragged_group && index >= pinned_tab_count();
+    return tab_layout() != TabLayout::Horizontal && (m_dragged_group || index >= pinned_tab_count());
 }
 
 QPixmap TabBar::render_tab_drag_pixmap(int index)
 {
     auto tab_rect = drags_icon_only(index) ? QRect(0, 0, TAB_DRAG_ICON_CARD_SIZE, TAB_DRAG_ICON_CARD_SIZE) : tab_drag_card_rect(index);
-    // Beside the icon, the card counts the tabs if there are several.
-    QString tab_count;
-    if (drags_icon_only(index)) {
-        if (auto count = tabs_dragged_with(outline_key(m_tab_widget->tab(index))).size(); count > 1) {
-            tab_count = QString::number(count);
-            tab_rect.setWidth(tab_rect.width() + fontMetrics().horizontalAdvance(tab_count) + TAB_DRAG_COUNT_ROOM);
-        }
-    }
     auto radius = tab_drag_card_radius();
     auto device_pixel_ratio = devicePixelRatioF();
     auto dark = Theme::is_dark(*this);
@@ -2631,14 +2940,20 @@ QPixmap TabBar::render_tab_drag_pixmap(int index)
         shape.addRoundedRect(QRectF(QPointF(), tab_rect.size()), radius, radius);
         painter.setClipPath(shape);
         painter.fillPath(shape, Theme::chrome(*this).toolbar);
-        if (drags_icon_only(index)) {
+        if (auto const* group = m_outline.group(m_dragged_group)) {
+            auto fill = group->color.isValid() ? group->color : Theme::chrome(*this).text;
+            fill.setAlphaF(OUTLINE_GROUP_FILL_OPACITY);
+            painter.fillPath(shape, fill);
+            auto font = ChromeStyle::chrome_title_font();
+            font.setBold(true);
+            painter.setFont(font);
+            painter.setPen(Theme::chrome(*this).text);
+            painter.drawText(tab_rect, Qt::AlignCenter, group->name.left(1).toUpper());
+        } else if (drags_icon_only(index)) {
             auto icon = tabIcon(index);
             QRect icon_rect(0, 0, TAB_ICON_SIZE, TAB_ICON_SIZE);
-            icon_rect.moveCenter(QRect(0, 0, TAB_DRAG_ICON_CARD_SIZE, TAB_DRAG_ICON_CARD_SIZE).center());
+            icon_rect.moveCenter(tab_rect.center());
             (icon.isNull() ? m_fallback_tab_icon : icon).paint(&painter, icon_rect);
-            painter.setFont(font());
-            painter.setPen(Theme::chrome(*this).text);
-            painter.drawText(tab_rect.adjusted(TAB_DRAG_ICON_CARD_SIZE - 2, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, tab_count);
         } else {
             render(&painter, QPoint(), QRegion(tab_rect), QWidget::DrawChildren);
         }
@@ -2671,6 +2986,27 @@ QPixmap TabBar::render_tab_drag_pixmap(int index)
         QPainter painter(&lifted);
         painter.setRenderHint(QPainter::Antialiasing);
         scene.render(&painter, QRectF(QPointF(), image_size), source);
+    }
+
+    // A badge on the corner of the card counts the tabs if there are several.
+    auto tab_count = drags_icon_only(index) ? tabs_dragged_with(outline_key(m_tab_widget->tab(index))).size() : 1;
+    if (tab_count > 1) {
+        QPainter painter(&lifted);
+        painter.setRenderHint(QPainter::Antialiasing);
+        auto font = ChromeStyle::chrome_title_font();
+        font.setBold(true);
+        font.setPixelSize(TAB_DRAG_BADGE_FONT_SIZE);
+        auto text = QString::number(tab_count);
+        auto width = max(TAB_DRAG_BADGE_HEIGHT, QFontMetrics(font).horizontalAdvance(text) + (TAB_DRAG_BADGE_HEIGHT / 2));
+        QRectF badge(0, 0, width, TAB_DRAG_BADGE_HEIGHT);
+        badge.moveCenter(QPointF(TAB_DRAG_IMAGE_MARGIN + tab_rect.width() - 2, TAB_DRAG_IMAGE_MARGIN + tab_rect.height() - 2));
+        auto fill = Theme::accent();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(badge, TAB_DRAG_BADGE_HEIGHT / 2.0, TAB_DRAG_BADGE_HEIGHT / 2.0);
+        painter.setFont(font);
+        painter.setPen(fill.lightnessF() > 0.7 ? Qt::black : Qt::white);
+        painter.drawText(badge, Qt::AlignCenter, text);
     }
     return lifted;
 }
@@ -2883,9 +3219,8 @@ void TabBar::update_strip_drag(QPoint position)
     if (tab_layout() == TabLayout::Horizontal) {
         card_position.setY(m_tab_drag_card_origin.y());
     } else if (!drags_icon_only(m_tab_widget->index_of(dragged_tab))) {
-        if (!dragged_tab->is_pinned() || !pinned_tabs_are_tiles())
+        if (!pinned_tabs_are_tiles())
             card_position.setX(m_tab_drag_card_origin.x());
-        // Over the panel buttons, the header of a group stays below them, so that they show where it goes.
         card_position.setY(max(card_position.y(), 0));
     }
     m_strip_drag_card->move(mapTo(window(), card_position) - QPoint(TAB_DRAG_IMAGE_MARGIN, TAB_DRAG_IMAGE_MARGIN));
@@ -2951,6 +3286,10 @@ void TabBar::switch_to_panel(int panel, SelectLastTab select)
 {
     m_outline.set_active_panel(panel);
     outline_changed();
+    if (auto const* shown = m_outline.panel(panel)) {
+        auto tab_count = m_outline.tab_count(panel, outline_order());
+        announce(*this, tab_count == 1 ? QStringLiteral("Panel %1, 1 tab").arg(shown->name) : QStringLiteral("Panel %1, %2 tabs").arg(shown->name).arg(tab_count));
+    }
     if (select == SelectLastTab::AtOnce)
         select_last_tab();
     else
@@ -3377,6 +3716,17 @@ void TabBar::outline_changed()
     update_tab_button_geometry();
     update();
     emit outline_updated();
+    if (QAccessible::isActive()) {
+        if (auto items = painted_items(); items != m_announced_items) {
+            m_announced_items = items;
+            painted_items_changed(*this);
+        }
+        // Another item takes the focus when the one that had it is no longer in view.
+        if (auto item = focused_painted_item(); item != m_announced_focus) {
+            m_announced_focus = item;
+            painted_item_focused(*this, item);
+        }
+    }
 }
 
 int TabBar::index_after_branch(Tab const& tab) const
@@ -4039,7 +4389,7 @@ void TabBar::paint_outline(QPainter& painter, PinnedRegion const& region, QRect 
             continue;
         QRectF card = is_collapsed ? collapsed_vertical_tab_shape_rect(QRectF(rect)) : tab_card_shape_rect(QRectF(rect));
         auto fill = color;
-        fill.setAlphaF(0.22);
+        fill.setAlphaF(OUTLINE_GROUP_FILL_OPACITY);
         painter.setPen(Qt::NoPen);
         painter.setBrush(fill);
         painter.drawRoundedRect(card, VERTICAL_TAB_RADIUS, VERTICAL_TAB_RADIUS);
@@ -4080,8 +4430,7 @@ bool TabBar::toggle_fold_at(QPoint const& position)
         toggle_group(entry.group);
         return true;
     }
-    m_outline.set_folded(outline_order()[entry.position], !entry.folded);
-    outline_changed();
+    set_row_folded(row, !entry.folded);
     return true;
 }
 
@@ -4093,6 +4442,7 @@ void TabBar::toggle_group(int id)
     group.folded = !group.folded;
     m_outline.update_group(group);
     outline_changed();
+    painted_item_fold_changed(*this, -static_cast<PaintedItems::Id>(id));
 }
 
 int TabBar::tab_index_at(QPoint const& position) const
@@ -4204,10 +4554,24 @@ void TabBar::ensure_tab_visible(int index)
     if (index >= region.count && row < 0)
         return;
 
-    // Where the tab sits in the part of the bar that scrolls.
-    auto tab_top = index < region.count
-        ? (index / region.columns) * region.row_pitch
-        : region.height + (row * VERTICAL_TAB_HEIGHT) - region.fixed_height();
+    if (row >= 0) {
+        ensure_row_visible(row);
+        return;
+    }
+    scroll_to_show((index / region.columns) * region.row_pitch);
+}
+
+void TabBar::ensure_row_visible(int row)
+{
+    m_wheel_scroll_animation->stop();
+    auto region = pinned_region();
+    scroll_to_show(region.height + (row * VERTICAL_TAB_HEIGHT) - region.fixed_height());
+}
+
+// Scrolls vertical tabs as little as it takes to show the tab whose top is there in the part of the bar that scrolls.
+void TabBar::scroll_to_show(int tab_top)
+{
+    auto region = pinned_region();
     auto tab_bottom = tab_top + VERTICAL_TAB_HEIGHT;
     auto visible_height = height() - (2 * VERTICAL_TAB_BAR_END_ROOM) - region.fixed_height();
 
@@ -4540,6 +4904,7 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
 
     m_vertical_tabs_expanded_width = saved_vertical_tabs_expanded_width();
 
+    install_painted_items_accessibility();
     m_tab_bar = new TabBar(this);
     setAcceptDrops(true);
 
@@ -5726,6 +6091,10 @@ bool TabWidget::eventFilter(QObject* watched, QEvent* event)
             defer_update_vertical_tabs_hover_expanded();
         }
     }
+    if (watched == m_tab_bar && event->type() == QEvent::FocusIn && can_expand_vertical_tabs_on_hover())
+        set_vertical_tabs_hover_expanded(true);
+    else if (watched == m_tab_bar && event->type() == QEvent::FocusOut)
+        defer_update_vertical_tabs_hover_expanded();
 
     if ((watched == m_tab_bar_row || watched == m_vertical_tab_bar_column) && window_has_chrome_in_titlebar(*this)) {
         auto is_empty_chrome_area = [this, watched](QPoint position) {
@@ -5845,6 +6214,10 @@ bool TabWidget::cursor_is_over_vertical_tabs() const
     if (m_bookmarks_menu_button->isVisible() && m_bookmarks_menu->isVisible())
         return true;
     if (m_panel_footer->has_open_menu() || (m_sidebar_menu && m_sidebar_menu->isVisible()))
+        return true;
+
+    // It also stays open while the keyboard is used in it.
+    if (m_tab_bar->hasFocus())
         return true;
 
     if (m_vertical_tab_bar_column->underMouse() || m_tab_bar->underMouse() || m_new_tab_button->underMouse())

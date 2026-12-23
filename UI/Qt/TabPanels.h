@@ -1,5 +1,6 @@
 #pragma once
 
+#include <UI/Qt/TabAccessibility.h>
 #include <UI/Qt/TabOutline.h>
 
 #include <QJsonObject>
@@ -14,7 +15,9 @@ class Tab;
 class TabBar;
 
 // The row of panel buttons above vertical tabs. While the sidebar is collapsed, it only shows the active panel.
-class TabPanelStrip final : public QWidget {
+class TabPanelStrip final
+    : public QWidget
+    , public PaintedItems {
     Q_OBJECT
 
 public:
@@ -40,6 +43,13 @@ private:
     virtual void contextMenuEvent(QContextMenuEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
 
+    // An item is either the button of a panel, whose ID is the panel's, or the button that adds one.
+    virtual QString painted_items_name() const override;
+    virtual QList<PaintedItems::Id> painted_items() const override;
+    virtual std::optional<PaintedItems::Item> painted_item(PaintedItems::Id) const override;
+    virtual void act_on_painted_item(PaintedItems::Id, PaintedItems::Action) override;
+    void show_menu(int panel, QPoint global_position);
+
     int index_of(int panel) const;
     void drag_panel_to(QPoint);
     QRect dragged_rect() const;
@@ -58,6 +68,8 @@ private:
     int m_hovered_cell { -1 };
     int m_drop_panel { 0 };
     int m_wheel_delta { 0 };
+    QList<PaintedItems::Id> m_announced_items;
+    int m_announced_panel { 0 };
 
     int m_pressed_panel { 0 };
     QPoint m_press_position;
@@ -106,5 +118,10 @@ void fill_panels_menu(QMenu&, TabBar&, QList<TabOutline::Key> const& tabs);
 void fill_groups_menu(QMenu&, TabBar&, QList<TabOutline::Key> const& tabs);
 void show_selected_tabs_menu(TabBar&, QPoint global_position);
 void show_group_menu(TabBar&, int group, QPoint global_position);
+// Ask for the name of a new group for tabs, or for another name for a group.
+void ask_for_group(TabBar&, QList<TabOutline::Key> const& tabs);
+void rename_group(TabBar&, int group);
+// Returns the name of a color of the palette, or an empty string.
+QString outline_color_name(QColor const&);
 
 }

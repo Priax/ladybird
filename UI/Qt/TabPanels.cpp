@@ -69,6 +69,15 @@ static QIcon color_swatch(QColor const& color)
     return pixmap;
 }
 
+QString outline_color_name(QColor const& color)
+{
+    for (auto const& entry : OUTLINE_COLORS) {
+        if (color.isValid() && color.rgb() == entry.color)
+            return entry.name;
+    }
+    return {};
+}
+
 static void add_color_menu(QMenu& menu, QColor const& current, bool allows_none, std::function<void(QColor)> on_choice)
 {
     auto* colors = menu.addMenu("&Color");
@@ -109,6 +118,16 @@ TabPanelStrip::TabPanelStrip(TabBar& tab_bar, QWidget* parent)
     connect(&tab_bar, &TabBar::outline_updated, this, [this] {
         update_height();
         update();
+        if (!QAccessible::isActive())
+            return;
+        if (auto items = painted_items(); items != m_announced_items) {
+            m_announced_items = items;
+            painted_items_changed(*this);
+        }
+        if (auto panel = m_tab_bar.outline().active_panel(); panel != m_announced_panel) {
+            painted_item_selection_changed(*this, std::exchange(m_announced_panel, panel));
+            painted_item_selection_changed(*this, panel);
+        }
     });
 }
 
@@ -413,7 +432,64 @@ void TabPanelStrip::wheelEvent(QWheelEvent* event)
 void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
 {
     end_panel_drag();
-    auto id = panel_at(event->pos());
+    show_menu(panel_at(event->pos()), event->globalPos());
+}
+
+QString TabPanelStrip::painted_items_name() const
+{
+    return "Tab Panels";
+}
+
+static constexpr PaintedItems::Id NEW_PANEL_ITEM = -1;
+
+QList<PaintedItems::Id> TabPanelStrip::painted_items() const
+{
+    QList<PaintedItems::Id> items;
+    for (auto const& panel : m_tab_bar.outline().panels())
+        items.append(panel.id);
+    items.append(NEW_PANEL_ITEM);
+    return items;
+}
+
+std::optional<PaintedItems::Item> TabPanelStrip::painted_item(PaintedItems::Id id) const
+{
+    auto const& outline = m_tab_bar.outline();
+    auto cell = static_cast<int>(painted_items().indexOf(id));
+    if (cell < 0)
+        return {};
+    PaintedItems::Item item;
+    item.position = cell + 1;
+    item.item_count = static_cast<int>(outline.panels().size()) + 1;
+    auto is_active = id == outline.active_panel();
+    // NB: The collapsed sidebar only has room for the panel shown.
+    if (m_expanded || is_active)
+        item.rect = cell_rect(m_expanded ? cell : 0);
+    if (id == NEW_PANEL_ITEM) {
+        item.name = "New Panel";
+        return item;
+    }
+    auto tab_count = outline.tab_count(static_cast<int>(id), m_tab_bar.outline_order());
+    item.name = outline.panel(static_cast<int>(id))->name;
+    item.description = tab_count == 1 ? QStringLiteral("1 tab") : QStringLiteral("%1 tabs").arg(tab_count);
+    item.role = QAccessible::PageTab;
+    item.state.selectable = true;
+    item.state.selected = is_active;
+    item.has_menu = true;
+    return item;
+}
+
+void TabPanelStrip::act_on_painted_item(PaintedItems::Id id, PaintedItems::Action action)
+{
+    if (action == PaintedItems::Action::ShowMenu)
+        show_menu(static_cast<int>(id), mapToGlobal(cell_rect(m_expanded ? index_of(static_cast<int>(id)) : 0).center()));
+    else if (id == NEW_PANEL_ITEM)
+        add_panel();
+    else
+        activate(static_cast<int>(id));
+}
+
+void TabPanelStrip::show_menu(int id, QPoint global_position)
+{
     auto& outline = m_tab_bar.outline();
     auto const* found = outline.panel(id);
     if (!found)
@@ -465,7 +541,7 @@ void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
         m_tab_bar.outline().remove_panel(id);
         m_tab_bar.outline_changed();
     });
-    m_tab_bar.execute_sidebar_menu(*menu, event->globalPos());
+    m_tab_bar.execute_sidebar_menu(*menu, global_position);
 }
 
 TabPanelFooter::TabPanelFooter(QWidget* parent)
@@ -678,10 +754,7 @@ void fill_groups_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
         if (outline.group_of(tab) != current_group)
             current_group = 0;
     }
-    QObject::connect(menu.addAction("&New Group…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
-        if (auto name = ask_for_text(tab_bar, "New Group", "Name:", {}); !name.isEmpty())
-            tab_bar.create_group_with(tabs, name, next_group_color(tab_bar.outline()));
-    });
+    QObject::connect(menu.addAction("&New Group…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] { ask_for_group(tab_bar, tabs); });
     auto* leave = menu.addAction("&Remove from Group");
     leave->setEnabled(is_in_group);
     QObject::connect(leave, &QAction::triggered, &tab_bar, [&tab_bar, tabs] { tab_bar.move_to_group(tabs, 0); });
@@ -691,6 +764,28 @@ void fill_groups_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
         action->setEnabled(group.id != current_group);
         QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, tabs, id = group.id] { tab_bar.move_to_group(tabs, id); });
     }
+}
+
+void ask_for_group(TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
+{
+    if (auto name = ask_for_text(tab_bar, "New Group", "Name:", {}); !name.isEmpty())
+        tab_bar.create_group_with(tabs, name, next_group_color(tab_bar.outline()));
+}
+
+void rename_group(TabBar& tab_bar, int id)
+{
+    auto const* group = tab_bar.outline().group(id);
+    if (!group)
+        return;
+    auto name = ask_for_text(tab_bar, "Rename Group", "Name:", group->name);
+    // NB: The group can go while the dialog is open.
+    group = tab_bar.outline().group(id);
+    if (name.isEmpty() || !group)
+        return;
+    auto renamed = *group;
+    renamed.name = name;
+    tab_bar.outline().update_group(renamed);
+    tab_bar.outline_changed();
 }
 
 static void add_new_window_action(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
@@ -724,13 +819,7 @@ void show_group_menu(TabBar& tab_bar, int id, QPoint global_position)
     auto group = *found;
 
     auto* menu = &tab_bar.create_sidebar_menu();
-    QObject::connect(menu->addAction("&Rename…"), &QAction::triggered, &tab_bar, [&tab_bar, group]() mutable {
-        if (auto name = ask_for_text(tab_bar, "Rename Group", "Name:", group.name); !name.isEmpty()) {
-            group.name = name;
-            tab_bar.outline().update_group(group);
-            tab_bar.outline_changed();
-        }
-    });
+    QObject::connect(menu->addAction("&Rename…"), &QAction::triggered, &tab_bar, [&tab_bar, id] { rename_group(tab_bar, id); });
     add_color_menu(*menu, group.color, false, [&tab_bar, group](QColor color) mutable {
         group.color = color;
         tab_bar.outline().update_group(group);

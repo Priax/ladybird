@@ -2530,9 +2530,19 @@ void BrowserWindow::move_focus_between_chrome_and_page()
 {
     if (!m_current_tab)
         return;
+    // From the page, the focus goes to the toolbar, then to vertical tabs, then back.
+    auto& tab_bar = *m_tabs_container->tab_bar();
     if (m_current_tab->view().hasFocus())
         m_current_tab->focus_location_editor();
+    else if (tab_bar.takes_keyboard_focus() && !tab_bar.hasFocus())
+        tab_bar.setFocus(Qt::ShortcutFocusReason);
     else
+        focus_page();
+}
+
+void BrowserWindow::focus_page()
+{
+    if (m_current_tab)
         m_current_tab->view().setFocus(Qt::ShortcutFocusReason);
 }
 
