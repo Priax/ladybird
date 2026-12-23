@@ -136,6 +136,8 @@ public:
     TabOutline const& outline() const { return m_outline; }
     // The unpinned tabs, in the order of the strip.
     TabOutline::Order outline_order() const;
+    // Shows a context menu, and keeps a sidebar that opened on hover open under it.
+    void execute_sidebar_menu(QMenu&, QPoint global_position);
     // Moves the branch of a tab to the end of a panel.
     void move_to_panel(TabOutline::Key, int panel);
     // Returns the index to insert a reopened tab at. The next tab inserted takes the place.
@@ -415,6 +417,7 @@ public:
 
     TabBar* tab_bar() const { return m_tab_bar; }
     TabPanelStrip* panel_strip() const { return m_panel_strip; }
+    void execute_sidebar_menu(QMenu&, QPoint global_position);
 
     // Whether a tab dragged to a position, in the given widget, lands in the tab strip rather than leaving it.
     bool tab_drop_area_contains(QWidget const&, QPoint position) const;
@@ -574,6 +577,7 @@ private:
     void set_vertical_tabs_hover_expanded(bool);
     void defer_update_vertical_tabs_hover_expanded();
     void update_vertical_tabs_hover_expanded();
+    QPointer<QMenu> m_sidebar_menu;
     void toggle_window_maximized();
     bool start_window_move();
     void accept_tab_drag(QDragMoveEvent*, QWidget* target);

@@ -33,10 +33,17 @@ private:
     virtual void paintEvent(QPaintEvent*) override;
     virtual void mousePressEvent(QMouseEvent*) override;
     virtual void mouseMoveEvent(QMouseEvent*) override;
+    virtual void mouseReleaseEvent(QMouseEvent*) override;
     virtual void mouseDoubleClickEvent(QMouseEvent*) override;
     virtual void leaveEvent(QEvent*) override;
     virtual void wheelEvent(QWheelEvent*) override;
     virtual void contextMenuEvent(QContextMenuEvent*) override;
+    virtual bool eventFilter(QObject*, QEvent*) override;
+
+    int index_of(int panel) const;
+    void drag_panel_to(QPoint);
+    QRect dragged_rect() const;
+    void end_panel_drag();
 
     int columns() const;
     void update_height();
@@ -51,6 +58,13 @@ private:
     int m_hovered_cell { -1 };
     int m_drop_panel { 0 };
     int m_wheel_delta { 0 };
+
+    int m_pressed_panel { 0 };
+    QPoint m_press_position;
+    QPoint m_press_offset;
+    bool m_is_dragging { false };
+    int m_index_before_drag { 0 };
+    QPoint m_drag_position;
 };
 
 // The buttons at the bottom of the sidebar: recently closed tabs, bookmarks and history.

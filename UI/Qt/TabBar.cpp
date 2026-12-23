@@ -1698,7 +1698,13 @@ void TabBar::contextMenuEvent(QContextMenuEvent* event)
 
     m_pressed_tab = nullptr;
     if (auto* tab = m_tab_widget->tab(tab_index))
-        execute_context_menu(*tab->context_menu(), event->globalPos());
+        execute_sidebar_menu(*tab->context_menu(), event->globalPos());
+}
+
+void TabBar::execute_sidebar_menu(QMenu& menu, QPoint global_position)
+{
+    if (m_tab_widget)
+        m_tab_widget->execute_sidebar_menu(menu, global_position);
 }
 
 void TabBar::dragEnterEvent(QDragEnterEvent* event)
@@ -5376,7 +5382,7 @@ bool TabWidget::cursor_is_over_vertical_tabs() const
     // The sidebar stays open while its bookmarks menu or one of its submenus is in use.
     if (m_bookmarks_menu_button->isVisible() && m_bookmarks_menu->isVisible())
         return true;
-    if (m_panel_footer->has_open_menu())
+    if (m_panel_footer->has_open_menu() || (m_sidebar_menu && m_sidebar_menu->isVisible()))
         return true;
 
     if (m_vertical_tab_bar_column->underMouse() || m_tab_bar->underMouse() || m_new_tab_button->underMouse())
@@ -6675,6 +6681,18 @@ void TabWidget::update_vertical_tabs_content_overlay()
 
     if (auto* current = tab(index))
         current->view().set_vertical_tab_overlay_insets(left, right);
+}
+
+void TabWidget::execute_sidebar_menu(QMenu& menu, QPoint global_position)
+{
+    // NB: The menu runs an event loop of its own, in which the window can close.
+    QPointer<TabWidget> self = this;
+    m_sidebar_menu = &menu;
+    execute_context_menu(menu, global_position);
+    if (!self)
+        return;
+    m_sidebar_menu = nullptr;
+    defer_update_vertical_tabs_hover_expanded();
 }
 
 void TabWidget::defer_update_vertical_tabs_hover_expanded()

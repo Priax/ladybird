@@ -21,6 +21,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -234,12 +235,9 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
         painter.drawRoundedRect(QRectF(cell).adjusted(1, 1, -1, -1), 6, 6);
     };
 
-    for (int cell = 0; cell < panels.size(); ++cell) {
+    auto paint_panel = [&](int cell, QRect const& rect) {
         auto const& panel = panels[cell];
         auto is_active = panel.id == outline.active_panel();
-        if (!m_expanded && !is_active)
-            continue;
-        auto rect = cell_rect(cell);
         if (panel.id == m_drop_panel)
             fill_cell(rect, 0.30);
         else if (is_active)
@@ -255,10 +253,16 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
             auto line = panel.color.isValid() ? panel.color : Theme::accent();
             painter.fillRect(QRect(rect.left() + 8, rect.bottom() - 2, rect.width() - 16, 2), line);
         }
-    }
+    };
 
-    if (!m_expanded)
+    if (!m_expanded) {
+        paint_panel(index_of(outline.active_panel()), cell_rect(0));
         return;
+    }
+    for (int cell = 0; cell < panels.size(); ++cell) {
+        if (!m_is_dragging || panels[cell].id != m_pressed_panel)
+            paint_panel(cell, cell_rect(cell));
+    }
     auto rect = cell_rect(static_cast<int>(panels.size()));
     if (m_hovered_cell == panels.size())
         fill_cell(rect, 0.07);
@@ -266,6 +270,77 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
     auto center = QRectF(rect).center();
     painter.drawLine(center - QPointF(5, 0), center + QPointF(5, 0));
     painter.drawLine(center - QPointF(0, 5), center + QPointF(0, 5));
+
+    if (m_is_dragging) {
+        // The dragged panel covers those that it passes over.
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Theme::chrome(*this).sidebar_active_tab);
+        painter.drawRoundedRect(QRectF(dragged_rect()).adjusted(1, 1, -1, -1), 6, 6);
+        paint_panel(index_of(m_pressed_panel), dragged_rect());
+    }
+}
+
+int TabPanelStrip::index_of(int id) const
+{
+    auto const& panels = m_tab_bar.outline().panels();
+    for (int index = 0; index < panels.size(); ++index) {
+        if (panels[index].id == id)
+            return index;
+    }
+    return 0;
+}
+
+QRect TabPanelStrip::dragged_rect() const
+{
+    auto last = static_cast<int>(m_tab_bar.outline().panels().size()) - 1;
+    auto position = m_drag_position - m_press_offset;
+    return {
+        std::clamp(position.x(), 0, std::min(columns() - 1, last) * PANEL_CELL_SIZE),
+        std::clamp(position.y(), 0, (last / columns()) * PANEL_CELL_SIZE),
+        PANEL_CELL_SIZE,
+        PANEL_CELL_SIZE,
+    };
+}
+
+void TabPanelStrip::drag_panel_to(QPoint position)
+{
+    if (!m_is_dragging) {
+        m_is_dragging = true;
+        m_index_before_drag = index_of(m_pressed_panel);
+        m_hovered_cell = -1;
+        QToolTip::hideText();
+        qApp->installEventFilter(this);
+    }
+    m_drag_position = position;
+
+    // The other panels make way once the dragged one covers half of their place.
+    auto center = dragged_rect().center();
+    auto cell = ((center.y() / PANEL_CELL_SIZE) * columns()) + (center.x() / PANEL_CELL_SIZE);
+    m_tab_bar.outline().move_panel(m_pressed_panel, cell);
+    update();
+}
+
+void TabPanelStrip::end_panel_drag()
+{
+    m_pressed_panel = 0;
+    if (!m_is_dragging)
+        return;
+    m_is_dragging = false;
+    qApp->removeEventFilter(this);
+    m_tab_bar.outline_changed();
+    update();
+}
+
+bool TabPanelStrip::eventFilter(QObject* watched, QEvent* event)
+{
+    auto is_key = event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress;
+    if (m_is_dragging && is_key && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        m_tab_bar.outline().move_panel(m_pressed_panel, m_index_before_drag);
+        end_panel_drag();
+        event->accept();
+        return true;
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void TabPanelStrip::mousePressEvent(QMouseEvent* event)
@@ -277,14 +352,32 @@ void TabPanelStrip::mousePressEvent(QMouseEvent* event)
     }
     if (event->button() != Qt::LeftButton)
         return;
-    if (auto panel = panel_at(event->pos()))
-        activate(panel);
-    else
+    auto panel = panel_at(event->pos());
+    if (!panel) {
         add_panel();
+        return;
+    }
+    if (m_expanded) {
+        m_pressed_panel = panel;
+        m_press_position = event->pos();
+        m_press_offset = event->pos() - cell_rect(cell).topLeft();
+    }
+    activate(panel);
+}
+
+void TabPanelStrip::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton)
+        end_panel_drag();
 }
 
 void TabPanelStrip::mouseMoveEvent(QMouseEvent* event)
 {
+    if (m_pressed_panel && event->buttons().testFlag(Qt::LeftButton)) {
+        if (m_is_dragging || (event->pos() - m_press_position).manhattanLength() >= QApplication::startDragDistance())
+            drag_panel_to(event->pos());
+        return;
+    }
     if (auto cell = cell_at(event->pos()); cell != m_hovered_cell) {
         m_hovered_cell = cell;
         update();
@@ -307,6 +400,8 @@ void TabPanelStrip::leaveEvent(QEvent*)
 void TabPanelStrip::wheelEvent(QWheelEvent* event)
 {
     event->accept();
+    if (m_is_dragging)
+        return;
     m_wheel_delta += event->angleDelta().y();
     if (std::abs(m_wheel_delta) < 120)
         return;
@@ -326,6 +421,7 @@ void TabPanelStrip::wheelEvent(QWheelEvent* event)
 
 void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
 {
+    end_panel_drag();
     auto id = panel_at(event->pos());
     auto& outline = m_tab_bar.outline();
     auto const* found = outline.panel(id);
@@ -379,7 +475,7 @@ void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
         m_tab_bar.outline().remove_panel(id);
         m_tab_bar.outline_changed();
     });
-    execute_context_menu(*menu, event->globalPos());
+    m_tab_bar.execute_sidebar_menu(*menu, event->globalPos());
 }
 
 TabPanelFooter::TabPanelFooter(QWidget* parent)
@@ -629,7 +725,7 @@ void show_group_menu(TabBar& tab_bar, int id, QPoint global_position)
         tab_bar.outline_changed();
     });
     QObject::connect(menu->addAction("&Close Tabs in Group"), &QAction::triggered, &tab_bar, [&tab_bar, id] { tab_bar.close_group(id); });
-    execute_context_menu(*menu, global_position);
+    tab_bar.execute_sidebar_menu(*menu, global_position);
 }
 
 }
