@@ -136,6 +136,8 @@ public:
     TabOutline const& outline() const { return m_outline; }
     // The unpinned tabs, in the order of the strip.
     TabOutline::Order outline_order() const;
+    // Creates a context menu that lives until the next one.
+    QMenu& create_sidebar_menu();
     // Shows a context menu, and keeps a sidebar that opened on hover open under it.
     void execute_sidebar_menu(QMenu&, QPoint global_position);
     enum class SelectLastTab : u8 {
@@ -150,18 +152,24 @@ public:
         Yes,
     };
     void step_panel(int step, StepsAround);
-    // Moves the branch of a tab to the end of a panel.
-    void move_to_panel(TabOutline::Key, int panel);
+    // Moves the branches of tabs to the end of a panel.
+    void move_to_panel(QList<TabOutline::Key> const&, int panel);
     // Returns the index to insert a reopened tab at. The next tab inserted takes the place.
     int prepare_to_put_back(TabOutline::Place, int wanted_index);
     // Lays the rows out again, after a change to the outline.
     void outline_changed();
     // The index past the tab and its descendants.
     int index_after_branch(Tab const&) const;
-    void create_group_with(TabOutline::Key, QString const& name, QColor);
-    // Moves the tab and its descendants to the end of a group, or out of its group if it is 0.
-    void move_to_group(TabOutline::Key, int group);
-    void close_group(int);
+    void create_group_with(QList<TabOutline::Key> const&, QString const& name, QColor);
+    // Moves tabs and their descendants to the end of a group, or out of their groups if it is 0.
+    void move_to_group(QList<TabOutline::Key> const&, int group);
+    QList<TabOutline::Key> tabs_in_group(int group) const;
+    void close_tabs(QList<TabOutline::Key> const&);
+    void move_tabs_to_new_window(QList<TabOutline::Key> const&);
+    // The tabs selected together with Ctrl or Shift, in the order of the strip, or none.
+    QList<TabOutline::Key> selected_tabs() const;
+    // Selects the nearest tab that isn't among these if the current one is, so that none of them loads as they leave.
+    void select_tab_other_than(QList<Tab*> const&);
     // Whether the strip shows two tabs together. Commands that close several tabs leave out those of other panels.
     bool are_in_same_panel(Tab const&, Tab const&) const;
     // The tab to select as the current one closes, so that the selection stays in its panel, or -1 for any.
@@ -245,8 +253,8 @@ private:
     void start_strip_drag(int index);
     void update_strip_drag(QPoint position);
     void end_strip_drag();
-    void drag_tab_loose(Tab&, QPixmap card);
-    void drag_tab_in_own_window(Tab&);
+    void drag_tabs_loose(QList<Tab*> const&, Tab& dragged_tab, QPixmap card);
+    void drag_tabs_in_own_window(QList<Tab*> const&, Tab& dragged_tab, int group);
     void start_hover_animation(int tab_index, qreal target_progress);
     void update_layout_animation();
     QRect animated_tab_rect(int index, QRect const& target) const;
@@ -301,7 +309,17 @@ private:
     void open_hovered_panel();
     void select_last_tab();
     bool drags_along_outline() const;
+    void move_tab_to_group(TabOutline::Key, int group);
+    // The tabs that go along with one that is dragged: a group, the selected tabs, or its branch.
+    QList<TabOutline::Key> tabs_dragged_with(TabOutline::Key) const;
     QList<TabOutline::Key> dragged_branch() const;
+    bool drags_selected_tabs() const;
+
+    bool select_with_modifiers(QMouseEvent const&, int index);
+    void toggle_selected_tab(Tab&);
+    void select_tabs_up_to(Tab&, bool keeps_others);
+    QList<TabOutline::Key> tabs_shown_by_row(int row) const;
+    void clear_selected_tabs();
     // The rows of the panel without those being dragged.
     QList<TabOutline::Row> resting_rows() const;
     bool is_dragged_row(TabOutline::Row const&, QList<TabOutline::Key> const& branch, TabOutline::Order const&) const;
@@ -421,6 +439,13 @@ private:
     // Where the card a dragged tab is drawn as sits in the tab.
     QPoint m_tab_drag_card_offset;
     QObject* m_strip_drag_cancellation_filter { nullptr };
+    QPointer<QMenu> m_created_sidebar_menu;
+    QSet<TabOutline::Key> m_selected_tabs;
+    TabOutline::Key m_selection_anchor { 0 };
+    // Pressing one of the selected tabs can start to drag them all, so they stay selected until the button is released.
+    bool m_click_ends_selection { false };
+    // Groups dragged along with all of their tabs.
+    QSet<int> m_dragged_whole_groups;
     QPoint m_tab_drag_card_origin;
     QPoint m_strip_drag_position;
     int m_panel_before_drag { 0 };

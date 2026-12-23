@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -91,6 +92,13 @@ public:
     void move_to_panel(Key, int panel, Order const&);
     void move_group_to_panel(int group, int panel);
     void set_parent(Key, Key parent);
+    // The tabs along with their descendants, in the order of the strip.
+    QList<Key> branches(QList<Key> const& tabs, Order const&) const;
+    // The groups that have no other tab than these.
+    QSet<int> whole_groups(QList<Key> const& tabs) const;
+    // Moves tabs of one panel, given along with their descendants, to a panel, and there below a parent or into a group
+    // unless both are 0. The branches among them stay as they are, and so do whole groups that don't join another one.
+    void move_tabs(QList<Key> const& tabs, int panel, Key parent, int group);
     // Drops the parents and groups that no longer fit the order, after tabs moved.
     void normalize(Order const&);
     // Shows the panel of the tab, and unfolds what hides it.
@@ -114,7 +122,9 @@ public:
     // Tabs are saved by the ID that the function gives, and left out if it gives 0.
     QJsonObject to_json(Order const&, std::function<qint64(Key)> const& id_of) const;
     void restore(QJsonObject const&, Order const&, std::function<qint64(Key)> const& id_of);
-    // Puts tabs reopened from another window back in their panels, groups and branches, and keeps what is already here.
+    // Saves tabs that leave for another window, with the groups that leave whole.
+    QJsonObject leaving_tabs_to_json(QList<Key> const& tabs, std::function<qint64(Key)> const& id_of) const;
+    // Puts tabs that come from another window, open or closed, back in their panels, groups and branches, and keeps what is already here.
     void adopt(QJsonObject const&, QList<Key> const& tabs, Order const&, std::function<qint64(Key)> const& id_of);
 
 private:

@@ -102,8 +102,9 @@ public:
 };
 
 // Fill the submenus of a tab's context menu that move it to another panel or group.
-void fill_panels_menu(QMenu&, TabBar&, Tab&);
-void fill_groups_menu(QMenu&, TabBar&, Tab&);
+void fill_panels_menu(QMenu&, TabBar&, QList<TabOutline::Key> const& tabs);
+void fill_groups_menu(QMenu&, TabBar&, QList<TabOutline::Key> const& tabs);
+void show_selected_tabs_menu(TabBar&, QPoint global_position);
 void show_group_menu(TabBar&, int group, QPoint global_position);
 
 }

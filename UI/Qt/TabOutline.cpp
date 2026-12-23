@@ -303,6 +303,53 @@ void TabOutline::move_group_to_panel(int group, int panel)
         m_entries[tab].panel = panel;
 }
 
+QList<TabOutline::Key> TabOutline::branches(QList<Key> const& tabs, Order const& order) const
+{
+    QSet<Key> const roots(tabs.begin(), tabs.end());
+    QList<Key> found;
+    for (auto tab : order) {
+        auto ancestor = tab;
+        while (ancestor && !roots.contains(ancestor))
+            ancestor = parent_of(ancestor);
+        if (ancestor)
+            found.append(tab);
+    }
+    return found;
+}
+
+QSet<int> TabOutline::whole_groups(QList<Key> const& tabs) const
+{
+    QSet<Key> const moving(tabs.begin(), tabs.end());
+    QSet<int> whole;
+    QSet<int> split;
+    for (auto it = m_entries.cbegin(); it != m_entries.cend(); ++it) {
+        if (auto group = group_of(it.key()))
+            (moving.contains(it.key()) ? whole : split).insert(group);
+    }
+    return whole - split;
+}
+
+void TabOutline::move_tabs(QList<Key> const& tabs, int panel, Key parent, int group)
+{
+    QSet<Key> const moving(tabs.begin(), tabs.end());
+    if (!this->panel(panel) || moving.contains(parent))
+        return;
+    auto const whole = parent || group ? QSet<int> {} : whole_groups(tabs);
+    for (auto tab : tabs) {
+        auto it = m_entries.find(tab);
+        if (it == m_entries.end())
+            continue;
+        it->panel = panel;
+        if (moving.contains(it->parent))
+            continue;
+        // NB: Only the root of a branch holds its group.
+        auto own_group = it->parent ? 0 : it->group;
+        it->parent = parent;
+        it->group = group && !parent ? group : (whole.contains(own_group) ? own_group : 0);
+    }
+    remove_empty_groups();
+}
+
 int TabOutline::position_for(Place const& place, Order const& order, int wanted) const
 {
     auto fits_between = [&](Key previous, Key next) {
@@ -487,6 +534,20 @@ QJsonObject TabOutline::to_json(Order const& order, std::function<qint64(Key)> c
         });
     }
     return { { "active", m_active_panel }, { "nextId", m_next_id }, { "panels", panels }, { "groups", groups }, { "tabs", tabs } };
+}
+
+QJsonObject TabOutline::leaving_tabs_to_json(QList<Key> const& tabs, std::function<qint64(Key)> const& id_of) const
+{
+    auto leaving = *this;
+    for (auto const& panel : m_panels) {
+        QList<Key> tabs_of_panel;
+        for (auto tab : tabs) {
+            if (panel_of(tab) == panel.id)
+                tabs_of_panel.append(tab);
+        }
+        leaving.move_tabs(tabs_of_panel, panel.id, 0, 0);
+    }
+    return leaving.to_json(tabs, id_of);
 }
 
 QJsonObject TabOutline::place_to_json(Key tab, std::function<qint64(Key)> const& id_of) const

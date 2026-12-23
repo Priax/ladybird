@@ -61,6 +61,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenuBar>
@@ -1463,9 +1464,53 @@ void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, 
         close();
 }
 
+void BrowserWindow::move_tabs_to_window(QList<Tab*> const& tabs, BrowserWindow& target_window, int target_index, MovedTabsPanel moved_tabs_panel)
+{
+    if (tabs.isEmpty() || &target_window == this || is_private() != target_window.is_private())
+        return;
+
+    QList<TabOutline::Key> keys;
+    for (auto* tab : tabs) {
+        if (!tab->is_pinned())
+            keys.append(TabBar::outline_key(tab));
+    }
+    auto& tab_bar = *m_tabs_container->tab_bar();
+    auto id_of_key = [](TabOutline::Key key) { return static_cast<qint64>(key); };
+    auto outline = tab_bar.outline().leaving_tabs_to_json(keys, id_of_key);
+    auto* tab_to_activate = tabs.contains(m_current_tab) ? m_current_tab : tabs.first();
+    tab_bar.select_tab_other_than(tabs);
+
+    auto& target_tab_bar = *target_window.tab_widget().tab_bar();
+    auto target_panel = target_tab_bar.outline().active_panel();
+    // NB: A tab on its own joins the branch or the group it is dropped in, as a new tab does. More of them stay out, so as
+    //     to keep theirs.
+    auto keeps_outline = !keys.isEmpty() && (moved_tabs_panel == MovedTabsPanel::SameName || keys.size() > 1 || !outline["groups"].toArray().isEmpty());
+    if (keeps_outline) {
+        auto pinned_count = target_tab_bar.pinned_tab_count();
+        target_index = pinned_count + target_tab_bar.outline().position_for({ .panel = target_panel, .parent = 0, .group = {} }, target_tab_bar.outline_order(), target_index - pinned_count);
+    }
+    for (int i = 0; i < tabs.size(); ++i)
+        move_tab_to_window(tab_index(tabs[i]), target_window, target_index + i, tabs[i] == tab_to_activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No);
+
+    if (!keeps_outline)
+        return;
+    auto& target_outline = target_tab_bar.outline();
+    target_outline.adopt(outline, keys, target_tab_bar.outline_order(), id_of_key);
+    if (moved_tabs_panel == MovedTabsPanel::Active)
+        target_outline.move_tabs(keys, target_panel, 0, 0);
+    if (!tab_to_activate->is_pinned())
+        target_outline.reveal(TabBar::outline_key(tab_to_activate));
+    target_tab_bar.outline_changed();
+}
+
 BrowserWindow& BrowserWindow::detach_tab_to_new_window(int index, QPoint global_position, DetachedWindowFollowsPointer follows_pointer)
 {
     VERIFY(index >= 0 && index < m_tabs_container->count());
+    return detach_tabs_to_new_window({ m_tabs_container->tab(index) }, global_position, follows_pointer);
+}
+
+BrowserWindow& BrowserWindow::detach_tabs_to_new_window(QList<Tab*> const& tabs, QPoint global_position, DetachedWindowFollowsPointer follows_pointer)
+{
 
     // NB: A window that follows the pointer can't be maximized, so it takes the size this window has when restored.
     auto size = follows_pointer == DetachedWindowFollowsPointer::Yes && isMaximized() ? normalGeometry().size() : this->size();
@@ -1478,7 +1523,7 @@ BrowserWindow& BrowserWindow::detach_tab_to_new_window(int index, QPoint global_
     };
 
     auto& window = Application::the().new_window({}, configuration, IsPopupWindow::No, m_is_private, {}, ShowWindow::No);
-    move_tab_to_window(index, window, 0);
+    move_tabs_to_window(tabs, window, 0, MovedTabsPanel::SameName);
 
     if (configuration.maximized == true)
         window.showMaximized();

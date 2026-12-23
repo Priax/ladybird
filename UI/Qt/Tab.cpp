@@ -610,8 +610,8 @@ void Tab::create_tab_context_menu()
 
         for (auto* menu : { panels_menu, groups_menu })
             menu->menuAction()->setVisible(!is_horizontal && !is_pinned());
-        fill_panels_menu(*panels_menu, *m_window->tab_widget().tab_bar(), *this);
-        fill_groups_menu(*groups_menu, *m_window->tab_widget().tab_bar(), *this);
+        fill_panels_menu(*panels_menu, *m_window->tab_widget().tab_bar(), { TabBar::outline_key(this) });
+        fill_groups_menu(*groups_menu, *m_window->tab_widget().tab_bar(), { TabBar::outline_key(this) });
 
         // A tab that hasn't loaded has no page to reload or mute yet.
         reload_tab_action->setEnabled(is_loaded());

@@ -296,6 +296,15 @@ public:
         Yes,
     };
     BrowserWindow& detach_tab_to_new_window(int index, QPoint global_position, DetachedWindowFollowsPointer = DetachedWindowFollowsPointer::No);
+    BrowserWindow& detach_tabs_to_new_window(QList<Tab*> const&, QPoint global_position, DetachedWindowFollowsPointer = DetachedWindowFollowsPointer::No);
+    enum class MovedTabsPanel : u8 {
+        // The panel with the name of the one they leave, which is added if there is none.
+        SameName,
+        Active,
+    };
+    // Moves tabs along with their groups and branches.
+    // NB: This window closes once its last tab leaves.
+    void move_tabs_to_window(QList<Tab*> const&, BrowserWindow& target_window, int target_index, MovedTabsPanel);
     void move_tab_to_window(int index, BrowserWindow& target_window, int target_index, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes);
     void adopt_tab(Tab&, int index, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes);
 

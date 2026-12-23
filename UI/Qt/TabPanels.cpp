@@ -424,8 +424,7 @@ void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
         m_tab_bar.outline().update_panel(changed);
         m_tab_bar.outline_changed();
     };
-    auto* menu = new QMenu(this);
-    menu->setAttribute(Qt::WA_DeleteOnClose);
+    auto* menu = &m_tab_bar.create_sidebar_menu();
     connect(menu->addAction("&Rename…"), &QAction::triggered, this, [this, panel, apply]() mutable {
         if (auto name = ask_for_text(*this, "Rename Panel", "Name:", panel.name); !name.isEmpty()) {
             panel.name = name;
@@ -646,47 +645,75 @@ QJsonObject TabPanelsFile::take_closed_tab(qint64 tab_id)
     return s_closed_tabs.take(QString::number(tab_id)).toObject();
 }
 
-void fill_panels_menu(QMenu& menu, TabBar& tab_bar, Tab& tab)
+void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
 {
     auto& outline = tab_bar.outline();
-    auto key = TabBar::outline_key(&tab);
 
     menu.clear();
     for (auto const& panel : outline.panels()) {
         auto name = panel.icon.isEmpty() ? panel.name : QStringLiteral("%1 %2").arg(panel.icon, panel.name);
         auto* action = menu.addAction(name.replace('&', "&&"));
-        action->setEnabled(panel.id != outline.panel_of(key));
-        QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, key, id = panel.id] {
-            tab_bar.move_to_panel(key, id);
+        action->setEnabled(panel.id != outline.panel_of(tabs.first()));
+        QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, tabs, id = panel.id] {
+            tab_bar.move_to_panel(tabs, id);
         });
     }
     menu.addSeparator();
-    QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, key] {
+    QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
         if (auto name = ask_for_text(tab_bar, "New Panel", "Name:", {}); !name.isEmpty())
-            tab_bar.move_to_panel(key, tab_bar.outline().add_panel(name));
+            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(name));
     });
 }
 
-void fill_groups_menu(QMenu& menu, TabBar& tab_bar, Tab& tab)
+void fill_groups_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
 {
     auto& outline = tab_bar.outline();
-    auto key = TabBar::outline_key(&tab);
 
     menu.clear();
-    auto current_group = outline.group_of(key);
-    QObject::connect(menu.addAction("&New Group…"), &QAction::triggered, &tab_bar, [&tab_bar, key] {
+    // The group that all of the tabs are in, if any.
+    auto current_group = outline.group_of(tabs.first());
+    auto is_in_group = false;
+    for (auto tab : tabs) {
+        is_in_group |= outline.group_of(tab) != 0;
+        if (outline.group_of(tab) != current_group)
+            current_group = 0;
+    }
+    QObject::connect(menu.addAction("&New Group…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
         if (auto name = ask_for_text(tab_bar, "New Group", "Name:", {}); !name.isEmpty())
-            tab_bar.create_group_with(key, name, next_group_color(tab_bar.outline()));
+            tab_bar.create_group_with(tabs, name, next_group_color(tab_bar.outline()));
     });
     auto* leave = menu.addAction("&Remove from Group");
-    leave->setEnabled(current_group != 0);
-    QObject::connect(leave, &QAction::triggered, &tab_bar, [&tab_bar, key] { tab_bar.move_to_group(key, 0); });
+    leave->setEnabled(is_in_group);
+    QObject::connect(leave, &QAction::triggered, &tab_bar, [&tab_bar, tabs] { tab_bar.move_to_group(tabs, 0); });
     menu.addSeparator();
-    for (auto const& group : outline.groups_in_panel(outline.panel_of(key))) {
+    for (auto const& group : outline.groups_in_panel(outline.panel_of(tabs.first()))) {
         auto* action = menu.addAction(color_swatch(group.color), QString(group.name).replace('&', "&&"));
         action->setEnabled(group.id != current_group);
-        QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, key, id = group.id] { tab_bar.move_to_group(key, id); });
+        QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, tabs, id = group.id] { tab_bar.move_to_group(tabs, id); });
     }
+}
+
+static void add_new_window_action(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
+{
+    auto* action = menu.addAction("Move to New &Window");
+    action->setEnabled(tab_bar.outline().branches(tabs, tab_bar.outline_order()).size() < tab_bar.count());
+    QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, tabs] { tab_bar.move_tabs_to_new_window(tabs); });
+}
+
+void show_selected_tabs_menu(TabBar& tab_bar, QPoint global_position)
+{
+    auto const tabs = tab_bar.selected_tabs();
+    if (tabs.isEmpty())
+        return;
+
+    auto* menu = &tab_bar.create_sidebar_menu();
+    fill_panels_menu(*menu->addMenu("Move to &Panel"), tab_bar, tabs);
+    fill_groups_menu(*menu->addMenu("Tab &Group"), tab_bar, tabs);
+    menu->addSeparator();
+    add_new_window_action(*menu, tab_bar, tabs);
+    menu->addSeparator();
+    QObject::connect(menu->addAction(QStringLiteral("&Close %1 Tabs").arg(tabs.size())), &QAction::triggered, &tab_bar, [&tab_bar, tabs] { tab_bar.close_tabs(tabs); });
+    tab_bar.execute_sidebar_menu(*menu, global_position);
 }
 
 void show_group_menu(TabBar& tab_bar, int id, QPoint global_position)
@@ -696,8 +723,7 @@ void show_group_menu(TabBar& tab_bar, int id, QPoint global_position)
         return;
     auto group = *found;
 
-    auto* menu = new QMenu(&tab_bar);
-    menu->setAttribute(Qt::WA_DeleteOnClose);
+    auto* menu = &tab_bar.create_sidebar_menu();
     QObject::connect(menu->addAction("&Rename…"), &QAction::triggered, &tab_bar, [&tab_bar, group]() mutable {
         if (auto name = ask_for_text(tab_bar, "Rename Group", "Name:", group.name); !name.isEmpty()) {
             group.name = name;
@@ -715,7 +741,9 @@ void show_group_menu(TabBar& tab_bar, int id, QPoint global_position)
         tab_bar.outline().remove_group(id);
         tab_bar.outline_changed();
     });
-    QObject::connect(menu->addAction("&Close Tabs in Group"), &QAction::triggered, &tab_bar, [&tab_bar, id] { tab_bar.close_group(id); });
+    add_new_window_action(*menu, tab_bar, tab_bar.tabs_in_group(id));
+    menu->addSeparator();
+    QObject::connect(menu->addAction("&Close Tabs in Group"), &QAction::triggered, &tab_bar, [&tab_bar, id] { tab_bar.close_tabs(tab_bar.tabs_in_group(id)); });
     tab_bar.execute_sidebar_menu(*menu, global_position);
 }
 
