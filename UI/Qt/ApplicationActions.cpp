@@ -24,6 +24,7 @@
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TabPanels.h>
 
 #include <QActionGroup>
 #include <QApplication>
@@ -180,6 +181,8 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
         view_menu->addAction(m_open_previous_tab_action);
         view_menu->addAction(m_open_next_panel_action);
         view_menu->addAction(m_open_previous_panel_action);
+        view_menu->addAction(m_new_panel_action);
+        view_menu->addAction(m_edit_panel_action);
         view_menu->addAction(m_group_tabs_action);
         view_menu->addAction(m_search_tabs_action);
         view_menu->addSeparator();
@@ -254,6 +257,8 @@ void Application::add_global_application_actions(QWidget& parent)
     parent.addAction(m_open_previous_tab_action);
     parent.addAction(m_open_next_panel_action);
     parent.addAction(m_open_previous_panel_action);
+    parent.addAction(m_new_panel_action);
+    parent.addAction(m_edit_panel_action);
     parent.addAction(m_group_tabs_action);
     parent.addAction(m_search_tabs_action);
     parent.addAction(m_move_focus_action);
@@ -325,6 +330,8 @@ void Application::for_each_application_shortcut(Function<void(QAction*, QList<QK
                                       });
     visit(m_open_next_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Down) });
     visit(m_open_previous_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Up) });
+    visit(m_new_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N) });
+    visit(m_edit_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_E) });
     visit(m_group_tabs_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_G) });
     visit(m_search_tabs_action, { QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A) });
     visit(m_open_file_action, { QKeySequence(QKeySequence::StandardKey::Open) });
@@ -496,6 +503,16 @@ void Application::create_application_actions(PageOptions const& options)
     m_open_next_panel_action = make_action("Open Next Tab P&anel"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->tab_widget().tab_bar()->step_panel(1, TabBar::StepsAround::Yes);
+    });
+
+    m_new_panel_action = make_action("New Ta&b Panel…"sv, [this]() {
+        if (auto* window = active_window_if_any(); window && window->tab_widget().panel_strip()->isVisible())
+            window->tab_widget().panel_strip()->add_panel();
+    });
+
+    m_edit_panel_action = make_action("&Edit Tab Panel…"sv, [this]() {
+        if (auto* window = active_window_if_any(); window && window->tab_widget().panel_strip()->isVisible())
+            window->tab_widget().panel_strip()->edit_panel(window->tab_widget().tab_bar()->outline().active_panel());
     });
 
     m_group_tabs_action = make_action("&Group Selected Tabs…"sv, [this]() {

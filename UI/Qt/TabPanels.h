@@ -1,5 +1,6 @@
 #pragma once
 
+#include <UI/Qt/PanelDialog.h>
 #include <UI/Qt/TabAccessibility.h>
 #include <UI/Qt/TabOutline.h>
 
@@ -30,6 +31,9 @@ public:
     int panel_at(QPoint) const;
     // Highlights the panel that a dragged tab would move to.
     void set_drop_panel(int);
+    // Ask for the name and the icon of a new panel, or for others for a panel.
+    void add_panel();
+    void edit_panel(int panel, PanelDialogFocus = PanelDialogFocus::Name);
 
 private:
     virtual bool event(QEvent*) override;
@@ -41,12 +45,17 @@ private:
     virtual void leaveEvent(QEvent*) override;
     virtual void wheelEvent(QWheelEvent*) override;
     virtual void contextMenuEvent(QContextMenuEvent*) override;
+    virtual void keyPressEvent(QKeyEvent*) override;
+    virtual void focusInEvent(QFocusEvent*) override;
+    virtual void focusOutEvent(QFocusEvent*) override;
+    virtual bool focusNextPrevChild(bool next) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
 
     // An item is either the button of a panel, whose ID is the panel's, or the button that adds one.
     virtual QString painted_items_name() const override;
     virtual QList<PaintedItems::Id> painted_items() const override;
     virtual std::optional<PaintedItems::Item> painted_item(PaintedItems::Id) const override;
+    virtual PaintedItems::Id focused_painted_item() const override;
     virtual void act_on_painted_item(PaintedItems::Id, PaintedItems::Action) override;
     void show_menu(int panel, QPoint global_position);
 
@@ -60,7 +69,9 @@ private:
     QRect cell_rect(int cell) const;
     int cell_at(QPoint) const;
     void activate(int panel);
-    void add_panel();
+    QList<PaintedItems::Id> shown_items() const;
+    void focus_item(PaintedItems::Id);
+    bool press_key_on_item(QKeyEvent const&);
 
     TabBar& m_tab_bar;
     bool m_expanded { true };
@@ -70,6 +81,8 @@ private:
     int m_wheel_delta { 0 };
     QList<PaintedItems::Id> m_announced_items;
     int m_announced_panel { 0 };
+    PaintedItems::Id m_focused_item { 0 };
+    int m_shown_panel { 0 };
 
     int m_pressed_panel { 0 };
     QPoint m_press_position;

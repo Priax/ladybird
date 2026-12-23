@@ -1,5 +1,7 @@
 <!DOCTYPE RCC><RCC version="1.0">
     <qresource>
+        <file>../Icons/Lucide/icons.tsv</file>
+        <file>../Icons/Lucide/LICENSE</file>
         <file>../Icons/ladybird.png</file>
         <file>../Icons/ladybird-dark.png</file>
         <file>../Icons/ladybird-private.png</file>

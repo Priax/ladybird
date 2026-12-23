@@ -5,6 +5,7 @@
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/Menu.h>
+#include <UI/Qt/PanelIcons.h>
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
@@ -36,6 +37,7 @@ static constexpr int PANEL_CELL_SIZE = 30;
 static constexpr int PANEL_STRIP_BOTTOM_MARGIN = 6;
 // Lines the active panel up with the favicons of the collapsed sidebar.
 static constexpr int COLLAPSED_CELL_LEFT = 5;
+static constexpr PaintedItems::Id NEW_PANEL_ITEM = -1;
 static constexpr int FOOTER_BUTTON_SIZE = 28;
 static constexpr int FOOTER_MARGIN = 4;
 // Centers the button that stays in the collapsed sidebar under the favicons, which sit left of the middle.
@@ -118,6 +120,9 @@ TabPanelStrip::TabPanelStrip(TabBar& tab_bar, QWidget* parent)
     connect(&tab_bar, &TabBar::outline_updated, this, [this] {
         update_height();
         update();
+        // The focus follows the panel shown, such as when a shortcut switches it.
+        if (auto panel = m_tab_bar.outline().active_panel(); std::exchange(m_shown_panel, panel) != panel && hasFocus())
+            focus_item(panel);
         if (!QAccessible::isActive())
             return;
         if (auto items = painted_items(); items != m_announced_items) {
@@ -210,10 +215,29 @@ void TabPanelStrip::activate(int panel)
 
 void TabPanelStrip::add_panel()
 {
-    auto name = ask_for_text(*this, "New Panel", "Name:", {});
-    if (name.isEmpty())
+    auto look = ask_for_panel(*this, "New Panel");
+    if (!look.has_value())
         return;
-    activate(m_tab_bar.outline().add_panel(name));
+    auto panel = m_tab_bar.outline().add_panel(look->name, look->icon);
+    m_focused_item = panel;
+    activate(panel);
+}
+
+void TabPanelStrip::edit_panel(int id, PanelDialogFocus focus)
+{
+    auto const* panel = m_tab_bar.outline().panel(id);
+    if (!panel)
+        return;
+    auto look = ask_for_panel(*this, "Edit Panel", *panel, focus);
+    // NB: The panel can go while the dialog is open.
+    panel = m_tab_bar.outline().panel(id);
+    if (!look.has_value() || !panel)
+        return;
+    auto edited = *panel;
+    edited.name = look->name;
+    edited.icon = look->icon;
+    m_tab_bar.outline().update_panel(edited);
+    m_tab_bar.outline_changed();
 }
 
 bool TabPanelStrip::event(QEvent* event)
@@ -230,7 +254,117 @@ bool TabPanelStrip::event(QEvent* event)
             QToolTip::hideText();
         return true;
     }
+    // NB: Escape is also the shortcut that stops loading the page.
+    if (event->type() == QEvent::ShortcutOverride && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        event->accept();
+        return true;
+    }
     return QWidget::event(event);
+}
+
+void TabPanelStrip::focusInEvent(QFocusEvent* event)
+{
+    QWidget::focusInEvent(event);
+    // NB: The focus also comes back here from a menu or a dialog, and then stays on the item it was on.
+    if (event->reason() != Qt::ActiveWindowFocusReason && event->reason() != Qt::PopupFocusReason)
+        m_focused_item = 0;
+    focus_item(focused_painted_item());
+}
+
+void TabPanelStrip::focusOutEvent(QFocusEvent* event)
+{
+    QWidget::focusOutEvent(event);
+    update();
+}
+
+bool TabPanelStrip::focusNextPrevChild(bool next)
+{
+    if (!next || !m_tab_bar.takes_keyboard_focus())
+        return QWidget::focusNextPrevChild(next);
+    m_tab_bar.setFocus(Qt::TabFocusReason);
+    return true;
+}
+
+void TabPanelStrip::keyPressEvent(QKeyEvent* event)
+{
+    if (press_key_on_item(*event))
+        event->accept();
+    else
+        QWidget::keyPressEvent(event);
+}
+
+bool TabPanelStrip::press_key_on_item(QKeyEvent const& event)
+{
+    auto const items = shown_items();
+    auto item = focused_painted_item();
+    auto position = items.indexOf(item);
+    if (position < 0)
+        return false;
+    auto move_to = [&](qsizetype target) { focus_item(items[std::clamp<qsizetype>(target, 0, items.size() - 1)]); };
+
+    switch (event.key()) {
+    case Qt::Key_Left:
+        move_to(position - 1);
+        return true;
+    case Qt::Key_Right:
+        move_to(position + 1);
+        return true;
+    case Qt::Key_Home:
+        move_to(0);
+        return true;
+    case Qt::Key_End:
+        move_to(items.size() - 1);
+        return true;
+    case Qt::Key_Up:
+        if (position >= columns())
+            move_to(position - columns());
+        return true;
+    case Qt::Key_Down:
+        // The tabs are below the last row of panels.
+        if (position / columns() < (items.size() - 1) / columns())
+            move_to(position + columns());
+        else if (m_tab_bar.takes_keyboard_focus())
+            m_tab_bar.focus_first_item();
+        return true;
+    case Qt::Key_Space:
+        act_on_painted_item(item, PaintedItems::Action::Press);
+        return true;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        act_on_painted_item(item, PaintedItems::Action::Press);
+        if (item != NEW_PANEL_ITEM && m_tab_bar.takes_keyboard_focus())
+            m_tab_bar.setFocus(Qt::ShortcutFocusReason);
+        return true;
+    case Qt::Key_F2:
+        edit_panel(static_cast<int>(item));
+        return true;
+    case Qt::Key_Escape:
+        if (auto* browser_window = qobject_cast<BrowserWindow*>(window()))
+            browser_window->focus_page();
+        return true;
+    default:
+        return false;
+    }
+}
+
+void TabPanelStrip::focus_item(PaintedItems::Id item)
+{
+    m_focused_item = item;
+    update();
+    painted_item_focused(*this, item);
+}
+
+// NB: The collapsed sidebar only has room for the panel shown.
+QList<PaintedItems::Id> TabPanelStrip::shown_items() const
+{
+    return m_expanded ? painted_items() : QList<PaintedItems::Id> { m_tab_bar.outline().active_panel() };
+}
+
+PaintedItems::Id TabPanelStrip::focused_painted_item() const
+{
+    if (!hasFocus())
+        return 0;
+    return shown_items().contains(m_focused_item) ? m_focused_item : m_tab_bar.outline().active_panel();
 }
 
 void TabPanelStrip::paintEvent(QPaintEvent*)
@@ -240,10 +374,6 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
     auto const& outline = m_tab_bar.outline();
     auto const& panels = outline.panels();
     auto text_color = Theme::chrome(*this).text;
-    auto font = ChromeStyle::chrome_title_font();
-    font.setBold(true);
-    font.setPixelSize(15);
-    painter.setFont(font);
 
     auto fill_cell = [&](QRect const& cell, qreal alpha) {
         auto fill = text_color;
@@ -263,9 +393,8 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
         else if (cell == m_hovered_cell)
             fill_cell(rect, 0.07);
 
-        painter.setPen(panel.color.isValid() ? panel.color : text_color);
         painter.setOpacity(is_active || cell == m_hovered_cell ? 1.0 : 0.65);
-        painter.drawText(rect, Qt::AlignCenter, panel.icon.isEmpty() ? panel.name.left(1).toUpper() : panel.icon);
+        paint_panel_icon(painter, rect, panel.icon, panel.name, panel.color.isValid() ? panel.color : text_color);
         painter.setOpacity(1.0);
         if (is_active) {
             auto line = panel.color.isValid() ? panel.color : Theme::accent();
@@ -273,8 +402,16 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
         }
     };
 
+    auto paint_focus_ring = [&](QRect const& rect) {
+        painter.setPen(QPen(Theme::accent(), 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(rect).adjusted(2, 2, -2, -2), 5, 5);
+    };
+
     if (!m_expanded) {
         paint_panel(index_of(outline.active_panel()), cell_rect(0));
+        if (hasFocus())
+            paint_focus_ring(cell_rect(0));
         return;
     }
     for (int cell = 0; cell < panels.size(); ++cell) {
@@ -288,6 +425,8 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
     auto center = QRectF(rect).center();
     painter.drawLine(center - QPointF(5, 0), center + QPointF(5, 0));
     painter.drawLine(center - QPointF(0, 5), center + QPointF(0, 5));
+    if (auto item = focused_painted_item(); item && !m_is_dragging)
+        paint_focus_ring(cell_rect(static_cast<int>(painted_items().indexOf(item))));
 
     if (m_is_dragging) {
         // The dragged panel covers those that it passes over.
@@ -432,15 +571,16 @@ void TabPanelStrip::wheelEvent(QWheelEvent* event)
 void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
 {
     end_panel_drag();
-    show_menu(panel_at(event->pos()), event->globalPos());
+    if (event->reason() != QContextMenuEvent::Keyboard)
+        show_menu(panel_at(event->pos()), event->globalPos());
+    else if (auto item = focused_painted_item(); item > 0)
+        act_on_painted_item(item, PaintedItems::Action::ShowMenu);
 }
 
 QString TabPanelStrip::painted_items_name() const
 {
     return "Tab Panels";
 }
-
-static constexpr PaintedItems::Id NEW_PANEL_ITEM = -1;
 
 QList<PaintedItems::Id> TabPanelStrip::painted_items() const
 {
@@ -485,7 +625,7 @@ void TabPanelStrip::act_on_painted_item(PaintedItems::Id id, PaintedItems::Actio
     else if (id == NEW_PANEL_ITEM)
         add_panel();
     else
-        activate(static_cast<int>(id));
+        m_tab_bar.tab_widget()->keep_focus_during([&] { activate(static_cast<int>(id)); });
 }
 
 void TabPanelStrip::show_menu(int id, QPoint global_position)
@@ -501,20 +641,8 @@ void TabPanelStrip::show_menu(int id, QPoint global_position)
         m_tab_bar.outline_changed();
     };
     auto* menu = &m_tab_bar.create_sidebar_menu();
-    connect(menu->addAction("&Rename…"), &QAction::triggered, this, [this, panel, apply]() mutable {
-        if (auto name = ask_for_text(*this, "Rename Panel", "Name:", panel.name); !name.isEmpty()) {
-            panel.name = name;
-            apply(panel);
-        }
-    });
-    connect(menu->addAction("&Icon…"), &QAction::triggered, this, [this, panel, apply]() mutable {
-        bool accepted = false;
-        auto icon = QInputDialog::getText(window(), "Panel Icon", "An emoji or a few letters. Leave it empty for the initial:", QLineEdit::Normal, panel.icon, &accepted);
-        if (accepted) {
-            panel.icon = icon.trimmed().left(8);
-            apply(panel);
-        }
-    });
+    connect(menu->addAction("&Rename…"), &QAction::triggered, this, [this, id] { edit_panel(id); });
+    connect(menu->addAction("&Icon…"), &QAction::triggered, this, [this, id] { edit_panel(id, PanelDialogFocus::Icon); });
     add_color_menu(*menu, panel.color, true, [panel, apply](QColor color) mutable {
         panel.color = color;
         apply(panel);
@@ -727,8 +855,9 @@ void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
 
     menu.clear();
     for (auto const& panel : outline.panels()) {
-        auto name = panel.icon.isEmpty() ? panel.name : QStringLiteral("%1 %2").arg(panel.icon, panel.name);
-        auto* action = menu.addAction(name.replace('&', "&&"));
+        auto icon = create_panel_icon(panel.icon, panel.color.isValid() ? panel.color : ChromeStyle::chrome_text(menu.palette()), menu.devicePixelRatioF());
+        auto name = panel.icon.isEmpty() || panel.icon.startsWith(LUCIDE_PREFIX) ? panel.name : QStringLiteral("%1 %2").arg(panel.icon, panel.name);
+        auto* action = menu.addAction(icon, name.replace('&', "&&"));
         action->setEnabled(panel.id != outline.panel_of(tabs.first()));
         QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, tabs, id = panel.id] {
             tab_bar.move_to_panel(tabs, id);
@@ -736,8 +865,8 @@ void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
     }
     menu.addSeparator();
     QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
-        if (auto name = ask_for_text(tab_bar, "New Panel", "Name:", {}); !name.isEmpty())
-            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(name));
+        if (auto look = ask_for_panel(tab_bar, "New Panel"))
+            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(look->name, look->icon));
     });
 }
 

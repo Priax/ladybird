@@ -14,6 +14,7 @@
 #include <AK/HashTable.h>
 #include <AK/Optional.h>
 #include <AK/ScopeGuard.h>
+#include <AK/TemporaryChange.h>
 #include <AK/TypeCasts.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
@@ -171,8 +172,9 @@ public:
     void move_tabs_to_new_window(QList<TabOutline::Key> const&);
     // Asks for the name of a group for the selected tabs, or for the current one.
     void group_selected_tabs();
-    // Vertical tabs can be used with the keyboard once they have the focus.
+    // Vertical tabs can be used with the keyboard once they have the focus, unless the panel is empty.
     bool takes_keyboard_focus() const;
+    void focus_first_item();
     // The tabs selected together with Ctrl or Shift, in the order of the strip, or none.
     QList<TabOutline::Key> selected_tabs() const;
     // Selects the nearest tab that isn't among these if the current one is, so that none of them loads as they leave.
@@ -222,6 +224,7 @@ private:
     virtual void keyPressEvent(QKeyEvent*) override;
     virtual void focusInEvent(QFocusEvent*) override;
     virtual void focusOutEvent(QFocusEvent*) override;
+    virtual bool focusNextPrevChild(bool next) override;
 
     // An item is either a tab, whose ID is its key, or the header of a group, whose ID is the group's made negative.
     virtual QString painted_items_name() const override;
@@ -505,6 +508,17 @@ public:
 
     TabBar* tab_bar() const { return m_tab_bar; }
     TabPanelStrip* panel_strip() const { return m_panel_strip; }
+    // Moves the focus to vertical tabs. Returns `false` if they already have it, or are not shown.
+    bool focus_vertical_tabs();
+    bool vertical_tabs_have_focus() const;
+    // Runs a function that can select another tab. If vertical tabs have the focus, it stays there.
+    template<typename Function>
+    void keep_focus_during(Function const& function)
+    {
+        TemporaryChange keeps_focus { m_keeps_focus, vertical_tabs_have_focus() };
+        function();
+    }
+    bool keeps_focus() const { return m_keeps_focus; }
     void execute_sidebar_menu(QMenu&, QPoint global_position);
 
     // Whether a tab dragged to a position, in the given widget, lands in the tab strip rather than leaving it.
@@ -673,6 +687,7 @@ private:
 
     TabBar* m_tab_bar { nullptr };
     TabPanelStrip* m_panel_strip { nullptr };
+    bool m_keeps_focus { false };
     TabPanelFooter* m_panel_footer { nullptr };
     QSize page_size_without_new_tab_bookmarks() const;
     void size_hidden_page_of(Tab&, URL::URL const& destination);

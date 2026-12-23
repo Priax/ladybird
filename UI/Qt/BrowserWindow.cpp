@@ -560,7 +560,7 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
         set_current_tab(tab);
         // Moving the current tab changes its index too. Its address field lives in the toolbar,
         // so looking for focus inside the tab in that case would give it to the page.
-        if (tab && focusWidget() != &tab->location_edit()) {
+        if (tab && focusWidget() != &tab->location_edit() && !m_tabs_container->keeps_focus()) {
             auto& focus_widget = focus_widget_for_tab(*tab);
 #if defined(AK_OS_MACOS)
             make_appkit_window_first_responder(focus_widget);
@@ -2531,12 +2531,9 @@ void BrowserWindow::move_focus_between_chrome_and_page()
     if (!m_current_tab)
         return;
     // From the page, the focus goes to the toolbar, then to vertical tabs, then back.
-    auto& tab_bar = *m_tabs_container->tab_bar();
     if (m_current_tab->view().hasFocus())
         m_current_tab->focus_location_editor();
-    else if (tab_bar.takes_keyboard_focus() && !tab_bar.hasFocus())
-        tab_bar.setFocus(Qt::ShortcutFocusReason);
-    else
+    else if (!m_tabs_container->focus_vertical_tabs())
         focus_page();
 }
 

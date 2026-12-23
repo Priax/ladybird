@@ -960,7 +960,10 @@ TabBar::TabBar(TabWidget* tab_widget)
     m_select_last_tab_timer = new QTimer(this);
     m_select_last_tab_timer->setSingleShot(true);
     m_select_last_tab_timer->setInterval(SELECT_LAST_TAB_DELAY_MS);
-    connect(m_select_last_tab_timer, &QTimer::timeout, this, &TabBar::select_last_tab);
+    connect(m_select_last_tab_timer, &QTimer::timeout, this, [this] {
+        if (m_tab_widget)
+            m_tab_widget->keep_focus_during([this] { select_last_tab(); });
+    });
 
     connect(this, &QTabBar::currentChanged, this, [this](int index) {
         // NB: The selected horizontal tab has a larger minimum width (see tabSizeHint()).
@@ -1275,7 +1278,22 @@ bool TabBar::event(QEvent* event)
 
 bool TabBar::takes_keyboard_focus() const
 {
-    return tab_layout() != TabLayout::Horizontal && isVisible() && count() > 0;
+    return tab_layout() != TabLayout::Horizontal && isVisible() && m_tab_widget && !shown_items().isEmpty();
+}
+
+void TabBar::focus_first_item()
+{
+    m_focused_item = shown_items().value(0);
+    setFocus(Qt::OtherFocusReason);
+}
+
+// NB: Tab goes back and forth between the panels and the tabs.
+bool TabBar::focusNextPrevChild(bool next)
+{
+    if (next || !takes_keyboard_focus())
+        return QTabBar::focusNextPrevChild(next);
+    m_tab_widget->panel_strip()->setFocus(Qt::BacktabFocusReason);
+    return true;
 }
 
 void TabBar::focusInEvent(QFocusEvent* event)
@@ -1326,7 +1344,10 @@ bool TabBar::press_key_on_item(QKeyEvent const& event)
 
     switch (event.key()) {
     case Qt::Key_Up:
-        move_to(position - 1);
+        if (position == 0 && !event.modifiers().testFlag(Qt::ShiftModifier))
+            m_tab_widget->panel_strip()->setFocus(Qt::OtherFocusReason);
+        else
+            move_to(position - 1);
         return true;
     case Qt::Key_Down:
         move_to(position + 1);
@@ -1361,8 +1382,12 @@ bool TabBar::press_key_on_item(QKeyEvent const& event)
         return true;
     case Qt::Key_Return:
     case Qt::Key_Enter:
-        act_on_painted_item(item, PaintedItems::Action::Press);
-        if (tab && browser_window)
+        // Selecting another tab gives the focus to its page, or to the address field if the page is blank.
+        if (auto index = tab ? m_tab_widget->index_of(tab) : -1; tab && index != currentIndex())
+            setCurrentIndex(index);
+        else if (!tab)
+            act_on_painted_item(item, PaintedItems::Action::Press);
+        else if (browser_window)
             browser_window->focus_page();
         return true;
     case Qt::Key_F2:
@@ -1530,7 +1555,7 @@ void TabBar::act_on_painted_item(PaintedItems::Id item, PaintedItems::Action act
     if (action == PaintedItems::Action::ShowMenu)
         show_item_menu(item, mapToGlobal(item_rect(item).center()));
     else if (auto* tab = tab_of_item(item))
-        setCurrentIndex(m_tab_widget->index_of(tab));
+        m_tab_widget->keep_focus_during([&] { setCurrentIndex(m_tab_widget->index_of(tab)); });
     else
         toggle_group(static_cast<int>(-item));
 }
@@ -3716,6 +3741,9 @@ void TabBar::outline_changed()
     update_tab_button_geometry();
     update();
     emit outline_updated();
+    // An empty panel has nothing to focus.
+    if (hasFocus() && tab_layout() != TabLayout::Horizontal && m_tab_widget && shown_items().isEmpty())
+        m_tab_widget->panel_strip()->setFocus(Qt::OtherFocusReason);
     if (QAccessible::isActive()) {
         if (auto items = painted_items(); items != m_announced_items) {
             m_announced_items = items;
@@ -5061,6 +5089,7 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
     m_bookmarks_bar->set_sidebar(*m_vertical_tab_bar_column);
     m_bookmarks_menu_button->setParent(m_vertical_tab_bar_column);
     m_panel_strip = new TabPanelStrip(*m_tab_bar, m_vertical_tab_bar_column);
+    m_panel_strip->installEventFilter(this);
     m_panel_footer = new TabPanelFooter(m_vertical_tab_bar_column);
 
     m_vertical_tabs_toggle_button = new ChromeHeaderButton(m_vertical_tab_bar_column);
@@ -6091,10 +6120,12 @@ bool TabWidget::eventFilter(QObject* watched, QEvent* event)
             defer_update_vertical_tabs_hover_expanded();
         }
     }
-    if (watched == m_tab_bar && event->type() == QEvent::FocusIn && can_expand_vertical_tabs_on_hover())
-        set_vertical_tabs_hover_expanded(true);
-    else if (watched == m_tab_bar && event->type() == QEvent::FocusOut)
-        defer_update_vertical_tabs_hover_expanded();
+    if (watched == m_tab_bar || watched == m_panel_strip) {
+        if (event->type() == QEvent::FocusIn && can_expand_vertical_tabs_on_hover())
+            set_vertical_tabs_hover_expanded(true);
+        else if (event->type() == QEvent::FocusOut)
+            defer_update_vertical_tabs_hover_expanded();
+    }
 
     if ((watched == m_tab_bar_row || watched == m_vertical_tab_bar_column) && window_has_chrome_in_titlebar(*this)) {
         auto is_empty_chrome_area = [this, watched](QPoint position) {
@@ -6205,6 +6236,20 @@ bool TabWidget::can_expand_vertical_tabs_on_hover() const
     return m_tab_bar_visible && m_vertical_tabs_enabled && m_vertical_tabs_expand_on_hover && !m_vertical_tabs_expanded;
 }
 
+bool TabWidget::vertical_tabs_have_focus() const
+{
+    return m_tab_bar->hasFocus() || m_panel_strip->hasFocus();
+}
+
+bool TabWidget::focus_vertical_tabs()
+{
+    if (vertical_tabs_have_focus() || !m_panel_strip->isVisible())
+        return false;
+    auto* target = m_tab_bar->takes_keyboard_focus() ? static_cast<QWidget*>(m_tab_bar) : m_panel_strip;
+    target->setFocus(Qt::ShortcutFocusReason);
+    return true;
+}
+
 bool TabWidget::cursor_is_over_vertical_tabs() const
 {
     if (!m_vertical_tabs_content->isVisible())
@@ -6217,7 +6262,7 @@ bool TabWidget::cursor_is_over_vertical_tabs() const
         return true;
 
     // It also stays open while the keyboard is used in it.
-    if (m_tab_bar->hasFocus())
+    if (vertical_tabs_have_focus())
         return true;
 
     if (m_vertical_tab_bar_column->underMouse() || m_tab_bar->underMouse() || m_new_tab_button->underMouse())
