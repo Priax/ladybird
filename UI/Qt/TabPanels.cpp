@@ -35,6 +35,8 @@ static constexpr int PANEL_CELL_SIZE = 30;
 static constexpr int PANEL_STRIP_BOTTOM_MARGIN = 6;
 // Lines the active panel up with the favicons of the collapsed sidebar.
 static constexpr int COLLAPSED_CELL_LEFT = 5;
+// Centers the button after the panels above the close buttons of the tabs.
+static constexpr int LAST_BUTTON_RIGHT_MARGIN = 5;
 static constexpr PaintedItems::Id NEW_PANEL_ITEM = -1;
 static constexpr PaintedItems::Id MORE_PANELS_ITEM = -2;
 static constexpr int FOOTER_BUTTON_SIZE = 28;
@@ -194,7 +196,11 @@ QRect TabPanelStrip::cell_rect(int cell) const
     if (!m_expanded)
         return { COLLAPSED_CELL_LEFT, 0, PANEL_CELL_SIZE, PANEL_CELL_SIZE };
     auto per_row = columns();
-    return { (cell % per_row) * PANEL_CELL_SIZE, (cell / per_row) * PANEL_CELL_SIZE, PANEL_CELL_SIZE, PANEL_CELL_SIZE };
+    auto left = (cell % per_row) * PANEL_CELL_SIZE;
+    // The button after the panels stays at the right edge, however many panels there are.
+    if (cell == (overflows() ? per_row - 1 : m_tab_bar.outline().panels().size()))
+        left = std::max(left, m_layout_width - LAST_BUTTON_RIGHT_MARGIN - PANEL_CELL_SIZE);
+    return { left, (cell / per_row) * PANEL_CELL_SIZE, PANEL_CELL_SIZE, PANEL_CELL_SIZE };
 }
 
 int TabPanelStrip::cell_at(QPoint position) const
