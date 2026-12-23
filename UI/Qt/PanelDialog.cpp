@@ -140,7 +140,7 @@ public:
         m_name->setText(panel.name);
         m_name->selectAll();
         m_search = new NativeTextEditingLineEdit(this);
-        m_search->setPlaceholderText("Search in English, or type an emoji");
+        m_search->setPlaceholderText("Search an icon");
         m_search->installEventFilter(this);
 
         m_model = new PanelIconModel(panel.icon, this);
