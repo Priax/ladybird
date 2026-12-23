@@ -1,6 +1,7 @@
 #pragma once
 
 #include <UI/Qt/PanelDialog.h>
+#include <UI/Qt/PlainText.h>
 #include <UI/Qt/TabAccessibility.h>
 #include <UI/Qt/TabOutline.h>
 
@@ -15,6 +16,22 @@ namespace Ladybird {
 class Tab;
 class TabBar;
 
+// The colors that panels and groups can have.
+struct NamedColor {
+    char const* name;
+    QRgb color;
+};
+inline constexpr NamedColor OUTLINE_COLORS[] = {
+    { "Blue", 0xff4a90e2 },
+    { "Turquoise", 0xff1fb5a8 },
+    { "Green", 0xff4caf50 },
+    { "Yellow", 0xffe0b000 },
+    { "Orange", 0xffef7f1a },
+    { "Red", 0xffe0483e },
+    { "Pink", 0xffe667af },
+    { "Purple", 0xff9b59d0 },
+};
+
 // The row of panel buttons above vertical tabs. While the sidebar is collapsed, it only shows the active panel.
 class TabPanelStrip final
     : public QWidget
@@ -27,6 +44,8 @@ public:
     void set_expanded(bool);
     // The strip keeps the height it has at this width, so that no tab moves while the sidebar opens.
     void set_layout_width(int);
+    // Returns nothing if no button is at the position.
+    Optional<ToolTipContent> tooltip_at(QPoint) const;
     // Returns the panel whose button is at the position, or 0.
     int panel_at(QPoint) const;
     // Highlights the panel that a dragged tab would move to.

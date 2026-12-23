@@ -18,7 +18,6 @@
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
-#include <QHelpEvent>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -28,7 +27,6 @@
 #include <QPainter>
 #include <QSaveFile>
 #include <QToolButton>
-#include <QToolTip>
 #include <QWheelEvent>
 
 namespace Ladybird {
@@ -43,21 +41,6 @@ static constexpr int FOOTER_MARGIN = 4;
 // Centers the button that stays in the collapsed sidebar under the favicons, which sit left of the middle.
 static constexpr int FOOTER_COLLAPSED_RIGHT_MARGIN = 10;
 static constexpr int FOOTER_CLOSED_LIMIT = 15;
-
-struct NamedColor {
-    char const* name;
-    QRgb color;
-};
-static constexpr NamedColor OUTLINE_COLORS[] = {
-    { "Blue", 0xff4a90e2 },
-    { "Turquoise", 0xff1fb5a8 },
-    { "Green", 0xff4caf50 },
-    { "Yellow", 0xffe0b000 },
-    { "Orange", 0xffef7f1a },
-    { "Red", 0xffe0483e },
-    { "Pink", 0xffe667af },
-    { "Purple", 0xff9b59d0 },
-};
 
 static QIcon color_swatch(QColor const& color)
 {
@@ -218,7 +201,7 @@ void TabPanelStrip::add_panel()
     auto look = ask_for_panel(*this, "New panel");
     if (!look.has_value())
         return;
-    auto panel = m_tab_bar.outline().add_panel(look->name, look->icon);
+    auto panel = m_tab_bar.outline().add_panel(look->name, look->icon, look->color);
     m_focused_item = panel;
     activate(panel);
 }
@@ -236,24 +219,25 @@ void TabPanelStrip::edit_panel(int id, PanelDialogFocus focus)
     auto edited = *panel;
     edited.name = look->name;
     edited.icon = look->icon;
+    edited.color = look->color;
     m_tab_bar.outline().update_panel(edited);
     m_tab_bar.outline_changed();
 }
 
+Optional<ToolTipContent> TabPanelStrip::tooltip_at(QPoint position) const
+{
+    auto cell = cell_at(position);
+    if (cell < 0)
+        return {};
+    auto const& outline = m_tab_bar.outline();
+    QString text = "New Panel";
+    if (auto const* panel = outline.panel(panel_at(position)))
+        text = QStringLiteral("%1 (%2)").arg(panel->name).arg(outline.tab_count(panel->id, m_tab_bar.outline_order()));
+    return ToolTipContent { .text = text, .rect = cell_rect(m_expanded ? cell : 0) };
+}
+
 bool TabPanelStrip::event(QEvent* event)
 {
-    if (event->type() == QEvent::ToolTip) {
-        auto* help = static_cast<QHelpEvent*>(event);
-        auto const& outline = m_tab_bar.outline();
-        auto cell = cell_at(help->pos());
-        if (auto const* panel = outline.panel(panel_at(help->pos())))
-            QToolTip::showText(help->globalPos(), QStringLiteral("%1 (%2)").arg(panel->name).arg(outline.tab_count(panel->id, m_tab_bar.outline_order())), this, cell_rect(cell));
-        else if (cell >= 0)
-            QToolTip::showText(help->globalPos(), "New Panel", this, cell_rect(cell));
-        else
-            QToolTip::hideText();
-        return true;
-    }
     // NB: Escape is also the shortcut that stops loading the page.
     if (event->type() == QEvent::ShortcutOverride && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
         event->accept();
@@ -465,7 +449,7 @@ void TabPanelStrip::drag_panel_to(QPoint position)
         m_is_dragging = true;
         m_index_before_drag = index_of(m_pressed_panel);
         m_hovered_cell = -1;
-        QToolTip::hideText();
+        hide_tooltip();
         qApp->installEventFilter(this);
     }
     m_drag_position = position;
@@ -866,7 +850,7 @@ void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
     menu.addSeparator();
     QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
         if (auto look = ask_for_panel(tab_bar, "New panel"))
-            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(look->name, look->icon));
+            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(look->name, look->icon, look->color));
     });
 }
 

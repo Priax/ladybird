@@ -2,12 +2,15 @@
 #include <UI/Qt/NativeTextEditingLineEdit.h>
 #include <UI/Qt/PanelDialog.h>
 #include <UI/Qt/PanelIcons.h>
+#include <UI/Qt/TabPanels.h>
 #include <UI/Qt/Theme.h>
 
+#include <QAbstractButton>
 #include <QAbstractListModel>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListView>
@@ -17,6 +20,7 @@
 
 namespace Ladybird {
 
+static constexpr int COLOR_BUTTON_SIZE = 28;
 static constexpr int ICON_TILE_SIZE = 36;
 static constexpr int ICON_COLUMNS = 10;
 static constexpr int ICON_ROWS = 6;
@@ -108,6 +112,54 @@ public:
 
 private:
     QLineEdit const& m_name;
+    // Changes as another color is chosen.
+    QColor const& m_color;
+};
+
+// A color to choose among those beside it, shown as a disc. An invalid color shows as a crossed out circle.
+class ColorButton final : public QAbstractButton {
+public:
+    ColorButton(QColor const& color, QString const& name, QWidget* parent)
+        : QAbstractButton(parent)
+        , m_color(color)
+    {
+        setCheckable(true);
+        setAutoExclusive(true);
+        setFixedSize(COLOR_BUTTON_SIZE, COLOR_BUTTON_SIZE);
+        setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_Hover);
+        setToolTip(name);
+        setAccessibleName(name);
+    }
+
+private:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        auto center = QRectF(rect()).center();
+        auto text = ChromeStyle::chrome_text(palette());
+        if (isChecked() || hasFocus()) {
+            painter.setPen(QPen(Theme::accent(), hasFocus() ? 2.5 : 1.5));
+            painter.drawEllipse(center, 12, 12);
+        } else if (underMouse()) {
+            text.setAlphaF(0.12);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(text);
+            painter.drawEllipse(center, 12, 12);
+        }
+        if (m_color.isValid()) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(m_color);
+            painter.drawEllipse(center, 8, 8);
+            return;
+        }
+        painter.setPen(QPen(Theme::chrome(*this).muted, 1.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(center, 7.25, 7.25);
+        painter.drawLine(center + QPointF(-5, 5), center + QPointF(5, -5));
+    }
+
     QColor m_color;
 };
 
@@ -131,6 +183,7 @@ public:
     PanelDialog(QWidget* parent, QString const& title, TabOutline::Panel const& panel, PanelDialogFocus focus)
         : QDialog(parent)
         , m_icon(panel.icon)
+        , m_color(panel.color)
     {
         setWindowTitle(title);
         // Shares the style of the dialog that edits bookmarks.
@@ -139,6 +192,32 @@ public:
         m_name = new NativeTextEditingLineEdit(this);
         m_name->setText(panel.name);
         m_name->selectAll();
+        // NB: The Tab key goes through widgets in the order that they are created in.
+        auto* colors = new QWidget(this);
+        colors->setAccessibleName("Color");
+        auto* color_layout = new QHBoxLayout(colors);
+        color_layout->setContentsMargins(0, 0, 0, 0);
+        color_layout->setSpacing(4);
+        auto is_in_palette = !outline_color_name(panel.color).isEmpty();
+        auto add_color = [&](QColor const& color, QString const& name) {
+            auto* button = new ColorButton(color, name, colors);
+            button->setChecked(color == panel.color);
+            // NB: The Tab key goes to the chosen color. Qt only sees to that once one of them has had the focus.
+            if (!button->isChecked() && (color.isValid() || is_in_palette))
+                button->setFocusPolicy(Qt::ClickFocus);
+            color_layout->addWidget(button);
+            connect(button, &QAbstractButton::toggled, this, [this, color](bool checked) {
+                if (!checked)
+                    return;
+                m_color = color;
+                m_grid->viewport()->update();
+            });
+        };
+        add_color({}, "None");
+        for (auto const& [name, color] : OUTLINE_COLORS)
+            add_color(QColor::fromRgb(color), name);
+        color_layout->addStretch(1);
+
         m_search = new NativeTextEditingLineEdit(this);
         m_search->setPlaceholderText("Search icons");
         m_search->installEventFilter(this);
@@ -154,7 +233,7 @@ public:
         m_grid->setFrameShape(QFrame::NoFrame);
         m_grid->viewport()->setAutoFillBackground(false);
         m_grid->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-        m_grid->setItemDelegate(new PanelIconDelegate(*m_name, panel.color, m_grid));
+        m_grid->setItemDelegate(new PanelIconDelegate(*m_name, m_color, m_grid));
         m_grid->setModel(m_model);
         m_grid->setFixedSize((ICON_COLUMNS * ICON_TILE_SIZE) + SCROLL_BAR_WIDTH + 2, ICON_ROWS * ICON_TILE_SIZE);
         m_no_match = new QLabel("No icons found", m_grid);
@@ -170,6 +249,7 @@ public:
         layout->setVerticalSpacing(12);
         layout->setSizeConstraint(QLayout::SetFixedSize);
         layout->addRow("&Name:", m_name);
+        layout->addRow("Color:", colors);
         layout->addRow("&Icon:", m_search);
         layout->addRow({}, m_grid);
         layout->addRow(buttons);
@@ -198,7 +278,7 @@ public:
     PanelLook look() const
     {
         auto chosen = m_grid->currentIndex();
-        return { m_name->text().trimmed(), chosen.isValid() ? chosen.data(ICON_ROLE).toString() : m_icon };
+        return { m_name->text().trimmed(), chosen.isValid() ? chosen.data(ICON_ROLE).toString() : m_icon, m_color };
     }
 
 private:
@@ -221,6 +301,7 @@ private:
     }
 
     QString m_icon;
+    QColor m_color;
     QLineEdit* m_name { nullptr };
     QLineEdit* m_search { nullptr };
     PanelIconModel* m_model { nullptr };

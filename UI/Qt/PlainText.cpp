@@ -9,6 +9,7 @@
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/TabBar.h>
+#include <UI/Qt/TabPanels.h>
 #include <UI/Qt/Theme.h>
 
 #include <QAbstractItemView>
@@ -377,6 +378,9 @@ static Optional<ToolTipContent> tooltip_at(QWidget& widget, QPoint position)
         if (auto content = tab_bar->tooltip_at(position); content.has_value())
             return content;
     }
+
+    if (auto* panel_strip = as_if<TabPanelStrip>(&widget))
+        return panel_strip->tooltip_at(position);
 
     // NB: Item views handle tooltips for their viewport, whose events go to the view by way of an event filter.
     if (auto* view = as_if<QAbstractItemView>(widget.parentWidget()); view && view->viewport() == &widget) {
