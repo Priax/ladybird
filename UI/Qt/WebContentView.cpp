@@ -879,6 +879,9 @@ static bool is_browser_reserved_shortcut(QKeyEvent const& event, QWidget const& 
     if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && (key == Qt::Key_Tab || key == Qt::Key_Backtab))
         return true;
 
+    if (modifiers == (Qt::ControlModifier | Qt::AltModifier) && (key == Qt::Key_Up || key == Qt::Key_Down))
+        return true;
+
     if (key >= Qt::Key_1 && key <= Qt::Key_9) {
         if (modifiers == Qt::ControlModifier)
             return true;

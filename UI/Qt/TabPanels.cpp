@@ -186,8 +186,7 @@ void TabPanelStrip::set_drop_panel(int panel)
 
 void TabPanelStrip::activate(int panel)
 {
-    m_tab_bar.outline().set_active_panel(panel);
-    m_tab_bar.outline_changed();
+    m_tab_bar.switch_to_panel(panel, TabBar::SelectLastTab::AtOnce);
 }
 
 void TabPanelStrip::add_panel()
@@ -408,15 +407,7 @@ void TabPanelStrip::wheelEvent(QWheelEvent* event)
     auto step = m_wheel_delta > 0 ? -1 : 1;
     m_wheel_delta = 0;
 
-    auto const& outline = m_tab_bar.outline();
-    auto const& panels = outline.panels();
-    for (int i = 0; i < panels.size(); ++i) {
-        if (panels[i].id != outline.active_panel())
-            continue;
-        if (auto next = i + step; next >= 0 && next < panels.size())
-            activate(panels[next].id);
-        return;
-    }
+    m_tab_bar.step_panel(step, TabBar::StepsAround::No);
 }
 
 void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)

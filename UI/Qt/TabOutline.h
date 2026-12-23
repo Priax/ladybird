@@ -99,6 +99,10 @@ public:
     QList<Row> rows(Order const&, Key current) const;
     int tab_count(int panel, Order const&) const;
 
+    void remember_last_tab(Key);
+    // Returns the tab last used in the panel, or its first tab, or 0 if it is empty.
+    Key last_tab(int panel, Order const&) const;
+
     // Returns the position nearest to the wanted one where a tab can go back to its place without splitting a branch or
     // a group.
     int position_for(Place const&, Order const&, int wanted) const;
@@ -130,6 +134,7 @@ private:
     QList<Panel> m_panels;
     QHash<int, Group> m_groups;
     QHash<Key, Entry> m_entries;
+    QHash<int, Key> m_last_tabs;
     int m_active_panel { 0 };
     int m_next_id { 1 };
 };

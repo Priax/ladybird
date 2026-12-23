@@ -138,6 +138,18 @@ public:
     TabOutline::Order outline_order() const;
     // Shows a context menu, and keeps a sidebar that opened on hover open under it.
     void execute_sidebar_menu(QMenu&, QPoint global_position);
+    enum class SelectLastTab : u8 {
+        AtOnce,
+        // Leaves the time to go through several panels without loading a tab of each.
+        AfterDelay,
+    };
+    // Shows a panel, and goes back to the tab last used in it.
+    void switch_to_panel(int panel, SelectLastTab);
+    enum class StepsAround : u8 {
+        No,
+        Yes,
+    };
+    void step_panel(int step, StepsAround);
     // Moves the branch of a tab to the end of a panel.
     void move_to_panel(TabOutline::Key, int panel);
     // Returns the index to insert a reopened tab at. The next tab inserted takes the place.
@@ -281,7 +293,13 @@ private:
         TabOutline::Key before { 0 };
         TabOutline::Key parent { 0 };
         int group { 0 };
+        // The level without moving the pointer sideways.
+        int default_level { 0 };
     };
+    bool drags_icon_only(int index) const;
+    void track_outline_drop(QPoint position);
+    void open_hovered_panel();
+    void select_last_tab();
     bool drags_along_outline() const;
     QList<TabOutline::Key> dragged_branch() const;
     // The rows of the panel without those being dragged.
@@ -403,6 +421,19 @@ private:
     // Where the card a dragged tab is drawn as sits in the tab.
     QPoint m_tab_drag_card_offset;
     QObject* m_strip_drag_cancellation_filter { nullptr };
+    QPoint m_tab_drag_card_origin;
+    QPoint m_strip_drag_position;
+    int m_panel_before_drag { 0 };
+    int m_slot_before_drag { 0 };
+    int m_level_before_drag { 0 };
+    // Where the dragged tab would land: the slot, how far the pointer moved sideways since it is there, and the level.
+    int m_tracked_slot { -1 };
+    int m_drag_sideways { 0 };
+    int m_tracked_level { 0 };
+    // A panel opens once a drag rests on its button.
+    QTimer* m_panel_hover_timer { nullptr };
+    int m_hovered_panel { 0 };
+    QTimer* m_select_last_tab_timer { nullptr };
 };
 
 class TabWidget final : public QWidget {

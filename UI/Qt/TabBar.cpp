@@ -149,6 +149,13 @@ static constexpr int COLLAPSED_VERTICAL_TAB_CARD_WIDTH = VERTICAL_TABS_COLLAPSED
 static constexpr int PINNED_TABS_SEPARATOR_INSET = (COLLAPSED_VERTICAL_TAB_CARD_WIDTH - ChromeStyle::SEPARATOR_LENGTH) / 2;
 static constexpr int VERTICAL_TAB_CONTENT_LEADING_INSET = 10;
 static constexpr int OUTLINE_INDENT = 12;
+// How far the pointer moves sideways to nest a dragged tab one level deeper.
+static constexpr int OUTLINE_DRAG_LEVEL_DISTANCE = 18;
+static constexpr int PANEL_OPEN_ON_DRAG_DELAY_MS = 450;
+static constexpr int SELECT_LAST_TAB_DELAY_MS = 180;
+static constexpr int TAB_DRAG_ICON_CARD_SIZE = 30;
+// Below and beside the pointer, so as not to cover the panel button that it is on.
+static constexpr QPoint TAB_DRAG_ICON_CARD_OFFSET { 10, 8 };
 // Deeper tabs keep the indent of this level, so that their titles keep some room.
 static constexpr int OUTLINE_MAX_INDENTED_LEVEL = 5;
 static constexpr int OUTLINE_FOLD_HIT_WIDTH = 16;
@@ -940,6 +947,15 @@ TabBar::TabBar(TabWidget* tab_widget)
         update_tab_button_geometry();
         update();
     });
+
+    m_panel_hover_timer = new QTimer(this);
+    m_panel_hover_timer->setSingleShot(true);
+    m_panel_hover_timer->setInterval(PANEL_OPEN_ON_DRAG_DELAY_MS);
+    connect(m_panel_hover_timer, &QTimer::timeout, this, &TabBar::open_hovered_panel);
+    m_select_last_tab_timer = new QTimer(this);
+    m_select_last_tab_timer->setSingleShot(true);
+    m_select_last_tab_timer->setInterval(SELECT_LAST_TAB_DELAY_MS);
+    connect(m_select_last_tab_timer, &QTimer::timeout, this, &TabBar::select_last_tab);
 
     connect(this, &QTabBar::currentChanged, this, [this](int index) {
         // NB: The selected horizontal tab has a larger minimum width (see tabSizeHint()).
@@ -1883,10 +1899,16 @@ void TabBar::mouseReleaseEvent(QMouseEvent* event)
     if (m_strip_drag_card && event->button() == Qt::LeftButton && m_dragged_group) {
         // Released away from the tabs, the group stays where it was.
         if (m_tab_widget->tab_drop_area_contains(*this, event->pos())) {
-            if (auto panel = panel_button_at(event->pos()))
-                move_group_to_panel(m_dragged_group, panel);
-            else if (auto drop = outline_drop_at(event->pos()); drop.has_value())
-                move_tabs_before(dragged_branch(), drop->before);
+            auto own_panel = m_outline.panel_of(outline_key(s_active_tab_dragged_tab));
+            if (auto panel = panel_button_at(event->pos())) {
+                if (panel != own_panel)
+                    move_group_to_panel(m_dragged_group, panel);
+            } else if (auto drop = outline_drop_at(event->pos()); drop.has_value()) {
+                auto const tabs = dragged_branch();
+                if (own_panel != m_outline.active_panel())
+                    m_outline.move_group_to_panel(m_dragged_group, m_outline.active_panel());
+                move_tabs_before(tabs, drop->before);
+            }
         }
         end_strip_drag();
         clear_drop_preview();
@@ -1901,10 +1923,10 @@ void TabBar::mouseReleaseEvent(QMouseEvent* event)
         auto outline_drop = outline_drop_at(event->pos());
         auto panel = dragged_tab && !dragged_tab->is_pinned() ? panel_button_at(event->pos()) : 0;
         if (panel || outline_drop.has_value()) {
-            if (panel)
-                move_to_panel(outline_key(dragged_tab), panel);
-            else
+            if (!panel)
                 drop_branch(*outline_drop);
+            else if (panel != m_outline.panel_of(outline_key(dragged_tab)))
+                move_to_panel(outline_key(dragged_tab), panel);
             end_strip_drag();
             clear_drop_preview();
             outline_changed();
@@ -2532,9 +2554,15 @@ qreal TabBar::tab_drag_card_radius() const
     VERIFY_NOT_REACHED();
 }
 
+// A tab dragged along the outline shows as its icon, which leaves the rows and panels under the pointer in view.
+bool TabBar::drags_icon_only(int index) const
+{
+    return tab_layout() != TabLayout::Horizontal && !m_dragged_group && index >= pinned_tab_count();
+}
+
 QPixmap TabBar::render_tab_drag_pixmap(int index)
 {
-    auto tab_rect = tab_drag_card_rect(index);
+    auto tab_rect = drags_icon_only(index) ? QRect(0, 0, TAB_DRAG_ICON_CARD_SIZE, TAB_DRAG_ICON_CARD_SIZE) : tab_drag_card_rect(index);
     auto radius = tab_drag_card_radius();
     auto device_pixel_ratio = devicePixelRatioF();
     auto dark = Theme::is_dark(*this);
@@ -2550,7 +2578,14 @@ QPixmap TabBar::render_tab_drag_pixmap(int index)
         shape.addRoundedRect(QRectF(QPointF(), tab_rect.size()), radius, radius);
         painter.setClipPath(shape);
         painter.fillPath(shape, Theme::chrome(*this).toolbar);
-        render(&painter, QPoint(), QRegion(tab_rect), QWidget::DrawChildren);
+        if (drags_icon_only(index)) {
+            auto icon = tabIcon(index);
+            QRect icon_rect(0, 0, TAB_ICON_SIZE, TAB_ICON_SIZE);
+            icon_rect.moveCenter(tab_rect.center());
+            (icon.isNull() ? m_fallback_tab_icon : icon).paint(&painter, icon_rect);
+        } else {
+            render(&painter, QPoint(), QRegion(tab_rect), QWidget::DrawChildren);
+        }
         painter.setClipping(false);
         painter.setPen(QPen(dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 36), 1));
         painter.setBrush(Qt::NoBrush);
@@ -2686,7 +2721,17 @@ void TabBar::start_strip_drag(int index)
             m_previously_selected_tab = nullptr;
     }
     m_tab_drag_pixmap = render_tab_drag_pixmap(index);
-    m_tab_drag_card_offset = tab_drag_card_rect(index).topLeft() - drag_source_rect(index).topLeft();
+    m_tab_drag_card_origin = tab_drag_card_rect(index).topLeft();
+    m_tab_drag_card_offset = drags_icon_only(index)
+        ? m_position_in_selected_tab_while_dragging + TAB_DRAG_ICON_CARD_OFFSET
+        : m_tab_drag_card_origin - drag_source_rect(index).topLeft();
+    auto row = m_dragged_group || tab_layout() == TabLayout::Horizontal ? -1 : outline_row_of(index);
+    m_panel_before_drag = m_outline.active_panel();
+    m_slot_before_drag = row;
+    m_level_before_drag = row >= 0 ? m_outline_rows[row].level : 0;
+    m_strip_drag_position = m_drag_start_position;
+    m_tracked_slot = -1;
+    m_drag_sideways = 0;
     m_strip_drag_card = new TabDragCard(*window(), m_tab_drag_pixmap);
 
     s_active_tab_drag_source = m_tab_widget;
@@ -2700,8 +2745,13 @@ void TabBar::start_strip_drag(int index)
         end_strip_drag();
         clear_drop_preview();
     };
+    // The panel shown follows the active tab, so only Escape goes back to the one from before the drag.
     connect(this, &TabBar::selection_changed, m_strip_drag_card, cancel);
-    m_strip_drag_cancellation_filter = new TabDragCancellationFilter(*this, AK::move(cancel));
+    m_strip_drag_cancellation_filter = new TabDragCancellationFilter(*this, [this, cancel] {
+        cancel();
+        m_outline.set_active_panel(m_panel_before_drag);
+        outline_changed();
+    });
     QApplication::instance()->installEventFilter(m_strip_drag_cancellation_filter);
 
     update_tab_button_geometry();
@@ -2724,7 +2774,7 @@ void TabBar::start_group_drag()
 void TabBar::update_strip_drag(QPoint position)
 {
     auto dragged_tab = s_active_tab_dragged_tab;
-    if (!dragged_tab || m_tab_widget->index_of(dragged_tab) < 0 || (m_dragged_group && outline_row_of_group(m_dragged_group) < 0)) {
+    if (!dragged_tab || m_tab_widget->index_of(dragged_tab) < 0 || (m_dragged_group && !m_outline.group(m_dragged_group))) {
         end_strip_drag();
         clear_drop_preview();
         return;
@@ -2741,34 +2791,120 @@ void TabBar::update_strip_drag(QPoint position)
         return;
     }
 
-    // The card follows the pointer along the strip, or in both directions across the grid of pinned tiles.
-    auto card_rect = tab_drag_card_rect(m_tab_widget->index_of(dragged_tab));
+    // The card follows the pointer along the strip, or in both directions as an icon or across the grid of pinned tiles.
     auto card_position = position - m_position_in_selected_tab_while_dragging + m_tab_drag_card_offset;
-    if (tab_layout() == TabLayout::Horizontal)
-        card_position.setY(card_rect.top());
-    else if (!dragged_tab->is_pinned() || !pinned_tabs_are_tiles())
-        card_position.setX(card_rect.left());
-    // The card is indented as the tab would be where it is dropped.
-    if (auto drop = outline_drop_at(position); drop.has_value() && !m_dragged_group) {
-        if (auto row = outline_row_of(m_tab_widget->index_of(dragged_tab)); row >= 0)
-            card_position.rx() += outline_indent(drop->level) - outline_indent(m_outline_rows[row].level);
-    }
-    // Over the panel buttons, the card stays below them, so that they show where the tab goes.
-    auto panel = dragged_tab->is_pinned() ? 0 : panel_button_at(position);
-    if (tab_layout() != TabLayout::Horizontal)
+    if (tab_layout() == TabLayout::Horizontal) {
+        card_position.setY(m_tab_drag_card_origin.y());
+    } else if (!drags_icon_only(m_tab_widget->index_of(dragged_tab))) {
+        if (!dragged_tab->is_pinned() || !pinned_tabs_are_tiles())
+            card_position.setX(m_tab_drag_card_origin.x());
+        // Over the panel buttons, the header of a group stays below them, so that they show where it goes.
         card_position.setY(max(card_position.y(), 0));
+    }
     m_strip_drag_card->move(mapTo(window(), card_position) - QPoint(TAB_DRAG_IMAGE_MARGIN, TAB_DRAG_IMAGE_MARGIN));
-    m_tab_widget->panel_strip()->set_drop_panel(panel);
+
+    auto panel = dragged_tab->is_pinned() ? 0 : panel_button_at(position);
+    auto is_own_panel = panel == m_outline.panel_of(outline_key(dragged_tab));
+    m_tab_widget->panel_strip()->set_drop_panel(is_own_panel ? 0 : panel);
+    if (auto hovered = panel == m_outline.active_panel() ? 0 : panel; hovered != m_hovered_panel) {
+        m_hovered_panel = hovered;
+        if (hovered)
+            m_panel_hover_timer->start();
+        else
+            m_panel_hover_timer->stop();
+    }
+    track_outline_drop(position);
     if (panel || !is_over_tabs)
         hide_drop_preview();
     else
         update_drop_preview(position);
 }
 
+// NB: Only movement that is mostly sideways picks the level. The pointer also drifts sideways on its way to a row.
+void TabBar::track_outline_drop(QPoint position)
+{
+    auto movement = position - exchange(m_strip_drag_position, position);
+    if (!drags_along_outline())
+        return;
+    if (auto slot = outline_slot_at(position); slot != m_tracked_slot) {
+        // NB: The first move also starts the drag, and counts.
+        if (m_tracked_slot >= 0)
+            movement = {};
+        m_tracked_slot = slot;
+        m_drag_sideways = 0;
+    }
+    if (abs(movement.x()) > abs(movement.y()))
+        m_drag_sideways += movement.x();
+
+    auto drop = outline_drop_at(position);
+    if (!drop.has_value())
+        return;
+    // Going back takes effect at once, however far the pointer went past the last level that fits.
+    auto reached = (drop->level - drop->default_level) * OUTLINE_DRAG_LEVEL_DISTANCE;
+    m_drag_sideways = clamp(m_drag_sideways, reached - (OUTLINE_DRAG_LEVEL_DISTANCE / 2), reached + (OUTLINE_DRAG_LEVEL_DISTANCE / 2));
+    if (m_tracked_level != drop->level) {
+        m_tracked_level = drop->level;
+        update();
+    }
+}
+
+void TabBar::open_hovered_panel()
+{
+    auto panel = exchange(m_hovered_panel, 0);
+    if (!panel || !m_strip_drag_card)
+        return;
+    clear_drop_preview();
+    m_outline.set_active_panel(panel);
+    outline_changed();
+    m_tracked_slot = -1;
+    update_strip_drag(m_strip_drag_position);
+}
+
+void TabBar::switch_to_panel(int panel, SelectLastTab select)
+{
+    m_outline.set_active_panel(panel);
+    outline_changed();
+    if (select == SelectLastTab::AtOnce)
+        select_last_tab();
+    else
+        m_select_last_tab_timer->start();
+}
+
+void TabBar::select_last_tab()
+{
+    m_select_last_tab_timer->stop();
+    if (!m_tab_widget || s_active_tab_dragged_tab)
+        return;
+    auto panel = m_outline.active_panel();
+    if (auto* current = m_tab_widget->tab(currentIndex()); current && !current->is_pinned() && m_outline.panel_of(outline_key(current)) == panel)
+        return;
+    if (auto last = m_outline.last_tab(panel, outline_order()))
+        setCurrentIndex(m_tab_widget->index_of(reinterpret_cast<Tab*>(last)));
+}
+
+void TabBar::step_panel(int step, StepsAround steps_around)
+{
+    if (tab_layout() == TabLayout::Horizontal)
+        return;
+    auto const& panels = m_outline.panels();
+    auto count = static_cast<int>(panels.size());
+    int index = 0;
+    while (index < count && panels[index].id != m_outline.active_panel())
+        ++index;
+    index += step;
+    if (steps_around == StepsAround::Yes)
+        index = (index + count) % count;
+    if (index >= 0 && index < count && panels[index].id != m_outline.active_panel())
+        switch_to_panel(panels[index].id, SelectLastTab::AfterDelay);
+}
+
 void TabBar::end_strip_drag()
 {
     if (!m_strip_drag_card)
         return;
+
+    m_panel_hover_timer->stop();
+    m_hovered_panel = 0;
 
     m_tab_widget->panel_strip()->set_drop_panel(0);
     delete m_strip_drag_card;
@@ -3126,7 +3262,9 @@ void TabBar::update_outline_rows()
 
     auto order = outline_order();
     m_outline.normalize(order);
-    m_outline_rows = m_outline.rows(order, outline_key(m_tab_widget->tab(currentIndex())));
+    auto current = outline_key(m_tab_widget->tab(currentIndex()));
+    m_outline.remember_last_tab(current);
+    m_outline_rows = m_outline.rows(order, current);
     m_outline_row_by_tab.clear();
     for (int row = 0; row < m_outline_rows.size(); ++row) {
         if (m_outline_rows[row].kind == TabOutline::Row::Kind::Tab)
@@ -3427,17 +3565,13 @@ int TabBar::outline_slot_at(QPoint const& position) const
     return nearest;
 }
 
-// Moving the dragged tab sideways picks how deep it lands, among the depths that fit between the rows around it.
+// A dragged tab lands beside the row above it, and never below its own level. Moving the pointer sideways picks another
+// level, among those that fit between the rows around it.
 Optional<TabBar::OutlineDrop> TabBar::outline_drop_at(QPoint const& position) const
 {
     auto dragged_index = dragged_tab_index();
     if (!dragged_index.has_value() || !drags_along_outline())
         return {};
-    // NB: The first tab of a folded group has no row.
-    auto dragged_row = m_dragged_group ? outline_row_of_group(m_dragged_group) : outline_row_of(*dragged_index);
-    if (dragged_row < 0)
-        return {};
-
     auto const order = outline_order();
     auto const branch = dragged_branch();
     auto const rows = resting_rows();
@@ -3449,8 +3583,13 @@ Optional<TabBar::OutlineDrop> TabBar::outline_drop_at(QPoint const& position) co
     auto lowest = below && below->kind == TabOutline::Row::Kind::Tab ? below->level : 0;
     auto highest = !above ? 0 : above->kind == TabOutline::Row::Kind::Group ? 1
                                                                             : above->level + 1;
-    auto wanted = m_outline_rows[dragged_row].level + qRound((position.x() - m_drag_start_position.x()) / static_cast<qreal>(OUTLINE_INDENT));
-    drop.level = clamp(wanted, lowest, max(lowest, highest));
+    auto is_own_panel = m_outline.active_panel() == m_panel_before_drag;
+    auto own_level = is_own_panel ? m_level_before_drag : 0;
+    if (!is_own_panel || drop.slot != m_slot_before_drag)
+        own_level = min(own_level, max(0, highest - (above && above->kind == TabOutline::Row::Kind::Tab ? 1 : 0)));
+    drop.default_level = clamp(own_level, lowest, max(lowest, highest));
+    auto wanted = drop.default_level + qRound(m_drag_sideways / static_cast<qreal>(OUTLINE_DRAG_LEVEL_DISTANCE));
+    drop.level = m_dragged_group ? 0 : clamp(wanted, lowest, max(lowest, highest));
 
     if (drop.level > 0 && above) {
         auto ancestor = above->kind == TabOutline::Row::Kind::Tab ? order[above->position] : 0;
@@ -3461,7 +3600,7 @@ Optional<TabBar::OutlineDrop> TabBar::outline_drop_at(QPoint const& position) co
             drop.group = above->group;
     }
     if (below) {
-        auto panel = m_outline.panel_of(branch.first());
+        auto panel = m_outline.active_panel();
         for (auto i = below->position; i < order.size() && !drop.before; ++i) {
             if (!branch.contains(order[i]) && m_outline.panel_of(order[i]) == panel)
                 drop.before = order[i];
@@ -3513,6 +3652,8 @@ void TabBar::drop_branch(OutlineDrop const& drop)
     if (branch.isEmpty())
         return;
     auto tab = branch.first();
+    if (m_outline.panel_of(tab) != m_outline.active_panel())
+        m_outline.move_to_panel(tab, m_outline.active_panel(), outline_order());
     move_tabs_before(branch, drop.before);
     m_outline.set_parent(tab, drop.parent);
     if (drop.parent)
@@ -3523,14 +3664,13 @@ void TabBar::drop_branch(OutlineDrop const& drop)
         m_outline.leave_group(tab);
 }
 
-// The panel whose button is at a position in the tab bar, or 0 if it is the one shown already.
+// The panel whose button is at a position in the tab bar, or 0.
 int TabBar::panel_button_at(QPoint const& position) const
 {
     auto* strip = m_tab_widget ? m_tab_widget->panel_strip() : nullptr;
     if (!strip || !strip->isVisible())
         return 0;
-    auto panel = strip->panel_at(strip->mapFromGlobal(mapToGlobal(position)));
-    return panel == m_outline.active_panel() ? 0 : panel;
+    return strip->panel_at(strip->mapFromGlobal(mapToGlobal(position)));
 }
 
 static void paint_fold_chevron(QPainter& painter, QPointF center, bool folded, QColor const& color)
@@ -3556,6 +3696,19 @@ void TabBar::paint_outline(QPainter& painter, PinnedRegion const& region, QRect 
     auto const order = branch.isEmpty() ? TabOutline::Order {} : outline_order();
     painter.save();
     painter.setClipRect(clip);
+
+    // The place where the dragged tab or group lands.
+    if (m_strip_drag_card && m_drop_slot.has_value() && drags_along_outline()) {
+        auto rect = QRectF(outline_row_rect(*m_drop_slot, region));
+        QRectF place = is_collapsed ? collapsed_vertical_tab_shape_rect(rect) : tab_card_shape_rect(rect.adjusted(outline_indent(m_tracked_level), 0, 0, 0));
+        auto color = Theme::accent();
+        color.setAlphaF(0.55);
+        painter.setPen(QPen(color, 1));
+        color.setAlphaF(0.14);
+        painter.setBrush(color);
+        painter.drawRoundedRect(place.adjusted(0.5, 0.5, -0.5, -0.5), VERTICAL_TAB_RADIUS, VERTICAL_TAB_RADIUS);
+    }
+
     for (int row = 0; row < m_outline_rows.size(); ++row) {
         auto const& entry = m_outline_rows[row];
         if (is_dragged_row(entry, branch, order))

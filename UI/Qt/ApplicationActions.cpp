@@ -178,6 +178,8 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
     if (for_browser_window == ForBrowserWindow::Yes) {
         view_menu->addAction(m_open_next_tab_action);
         view_menu->addAction(m_open_previous_tab_action);
+        view_menu->addAction(m_open_next_panel_action);
+        view_menu->addAction(m_open_previous_panel_action);
         view_menu->addAction(m_search_tabs_action);
         view_menu->addSeparator();
 
@@ -249,6 +251,8 @@ void Application::add_global_application_actions(QWidget& parent)
     parent.addAction(m_close_current_window_action);
     parent.addAction(m_open_next_tab_action);
     parent.addAction(m_open_previous_tab_action);
+    parent.addAction(m_open_next_panel_action);
+    parent.addAction(m_open_previous_panel_action);
     parent.addAction(m_search_tabs_action);
     parent.addAction(m_move_focus_action);
     parent.addAction(m_open_file_action);
@@ -317,6 +321,8 @@ void Application::for_each_application_shortcut(Function<void(QAction*, QList<QK
                                           QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Left),
 #endif
                                       });
+    visit(m_open_next_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Down) });
+    visit(m_open_previous_panel_action, { QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Up) });
     visit(m_search_tabs_action, { QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A) });
     visit(m_open_file_action, { QKeySequence(QKeySequence::StandardKey::Open) });
 #if defined(AK_OS_MACOS)
@@ -482,6 +488,16 @@ void Application::create_application_actions(PageOptions const& options)
     m_open_next_tab_action = make_action("Open &Next Tab"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->open_next_tab();
+    });
+
+    m_open_next_panel_action = make_action("Open Next Tab P&anel"sv, [this]() {
+        if (auto* window = active_window_if_any())
+            window->tab_widget().tab_bar()->step_panel(1, TabBar::StepsAround::Yes);
+    });
+
+    m_open_previous_panel_action = make_action("Open Previous Tab Pa&nel"sv, [this]() {
+        if (auto* window = active_window_if_any())
+            window->tab_widget().tab_bar()->step_panel(-1, TabBar::StepsAround::Yes);
     });
 
     m_open_previous_tab_action = make_action("Open &Previous Tab"sv, [this]() {

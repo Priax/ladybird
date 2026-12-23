@@ -490,6 +490,8 @@ private:
 
     QAction* m_open_next_tab_action { nullptr };
     QAction* m_open_previous_tab_action { nullptr };
+    QAction* m_open_next_panel_action { nullptr };
+    QAction* m_open_previous_panel_action { nullptr };
     QAction* m_search_tabs_action { nullptr };
 
     QAction* m_open_file_action { nullptr };

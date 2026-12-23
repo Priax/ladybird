@@ -243,10 +243,35 @@ void TabOutline::tab_closed(Key tab)
     remove_empty_groups();
 }
 
+void TabOutline::remember_last_tab(Key tab)
+{
+    if (m_entries.contains(tab))
+        m_last_tabs.insert(panel_of(tab), tab);
+}
+
+TabOutline::Key TabOutline::last_tab(int panel, Order const& order) const
+{
+    auto last = m_last_tabs.value(panel);
+    Key first = 0;
+    for (auto tab : order) {
+        if (panel_of(tab) != panel)
+            continue;
+        if (tab == last)
+            return tab;
+        if (!first)
+            first = tab;
+    }
+    return first;
+}
+
 void TabOutline::replace_tab(Key old_tab, Key new_tab)
 {
     if (!m_entries.contains(old_tab) || old_tab == new_tab)
         return;
+    for (auto& last : m_last_tabs) {
+        if (last == old_tab)
+            last = new_tab;
+    }
     m_entries.insert(new_tab, m_entries.take(old_tab));
     for (auto& entry : m_entries) {
         if (entry.parent == old_tab)
@@ -438,8 +463,12 @@ static QJsonValue color_to_json(QColor const& color)
 QJsonObject TabOutline::to_json(Order const& order, std::function<qint64(Key)> const& id_of) const
 {
     QJsonArray panels;
-    for (auto const& panel : m_panels)
-        panels.append(QJsonObject { { "id", panel.id }, { "name", panel.name }, { "icon", panel.icon }, { "color", color_to_json(panel.color) } });
+    for (auto const& panel : m_panels) {
+        QJsonObject json { { "id", panel.id }, { "name", panel.name }, { "icon", panel.icon }, { "color", color_to_json(panel.color) } };
+        if (auto last = last_tab(panel.id, order))
+            json["lastTab"] = QString::number(id_of(last));
+        panels.append(json);
+    }
     QJsonArray groups;
     for (auto const& group : m_groups)
         groups.append(QJsonObject { { "id", group.id }, { "name", group.name }, { "color", color_to_json(group.color) }, { "folded", group.folded } });
@@ -558,6 +587,13 @@ void TabOutline::restore(QJsonObject const& json, Order const& order, std::funct
     }
     break_cycles();
     normalize(order);
+
+    m_last_tabs.clear();
+    for (auto const value : json["panels"].toArray()) {
+        auto const object = value.toObject();
+        if (auto tab = tabs_by_id.value(object["lastTab"].toString().toLongLong()))
+            m_last_tabs.insert(object["id"].toInt(), tab);
+    }
 }
 
 void TabOutline::adopt(QJsonObject const& json, QList<Key> const& tabs, Order const& order, std::function<qint64(Key)> const& id_of)
