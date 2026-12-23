@@ -38,6 +38,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SystemAppearance.h>
 #include <UI/Qt/TabBar.h>
+#include <UI/Qt/TabPanels.h>
 #include <UI/Qt/Theme.h>
 #if defined(LADYBIRD_HAS_WAYLAND_CLIENT)
 #    include <UI/Qt/WaylandWindow.h>
@@ -147,6 +148,12 @@ static constexpr int COLLAPSED_VERTICAL_TAB_CARD_INSET = 2;
 static constexpr int COLLAPSED_VERTICAL_TAB_CARD_WIDTH = VERTICAL_TABS_COLLAPSED_WIDTH - (2 * VERTICAL_TABS_COLLAPSED_SIDE_MARGIN) - (2 * COLLAPSED_VERTICAL_TAB_CARD_INSET);
 static constexpr int PINNED_TABS_SEPARATOR_INSET = (COLLAPSED_VERTICAL_TAB_CARD_WIDTH - ChromeStyle::SEPARATOR_LENGTH) / 2;
 static constexpr int VERTICAL_TAB_CONTENT_LEADING_INSET = 10;
+static constexpr int OUTLINE_INDENT = 12;
+// Deeper tabs keep the indent of this level, so that their titles keep some room.
+static constexpr int OUTLINE_MAX_INDENTED_LEVEL = 5;
+static constexpr int OUTLINE_FOLD_HIT_WIDTH = 16;
+static constexpr qreal OUTLINE_CHEVRON_RADIUS = 2.5;
+static constexpr int OUTLINE_GROUP_BAR_WIDTH = 3;
 static constexpr int VERTICAL_TABS_TOP_MARGIN = 8;
 static constexpr int VERTICAL_TABS_TOGGLE_BUTTON_SIZE = 32;
 // Beside the collapsed sidebar, the toggle sits in the toolbar and is as large as the toolbar's buttons.
@@ -938,6 +945,13 @@ TabBar::TabBar(TabWidget* tab_widget)
         // NB: The selected horizontal tab has a larger minimum width (see tabSizeHint()).
         if (tab_layout() == TabLayout::Horizontal)
             refresh_tab_layout();
+        // NB: Qt also reports a change when a tab closes before the current one, which only changes its index. The panel
+        //     in view stays then.
+        if (auto* tab = m_tab_widget ? m_tab_widget->tab(index) : nullptr; tab && tab != m_revealed_tab) {
+            m_revealed_tab = tab;
+            m_outline.reveal(outline_key(tab));
+            outline_changed();
+        }
         ensure_tab_visible(index);
         update_tab_button_geometry();
     });
@@ -1031,6 +1045,8 @@ void TabBar::refresh_tab_layout()
     if (m_tab_widget && m_tab_widget->tab_updates_deferred())
         return;
 
+    update_outline_rows();
+
     // NB: Qt lays the tabs out only as the bar resizes, but their size can change while the bar's does not, such as when
     //     the sidebar collapses to the width its tab bar had in the open layout.
     QResizeEvent resize_event(size(), size());
@@ -1066,7 +1082,7 @@ void TabBar::recreate_icons()
 QSize TabBar::sizeHint() const
 {
     if (tab_layout() != TabLayout::Horizontal)
-        return vertical_size_hint(count()) + QSize(0, qRound(current_strip_growth()));
+        return vertical_size_hint() + QSize(0, qRound(current_strip_growth()));
     return QTabBar::sizeHint();
 }
 
@@ -1074,7 +1090,7 @@ QSize TabBar::minimumSizeHint() const
 {
     // However many tabs are pinned, one row is enough: Pinned tabs that don't fit in half the bar scroll with the rest.
     if (tab_layout() != TabLayout::Horizontal)
-        return { vertical_tab_width(m_available_width, tab_layout()), count() > 0 ? (2 * VERTICAL_TAB_BAR_END_ROOM) + VERTICAL_TAB_HEIGHT : 0 };
+        return { vertical_tab_width(m_available_width, tab_layout()), pinned_tab_count() > 0 || !m_outline_rows.isEmpty() ? (2 * VERTICAL_TAB_BAR_END_ROOM) + VERTICAL_TAB_HEIGHT : 0 };
     return QTabBar::minimumSizeHint();
 }
 
@@ -1181,6 +1197,16 @@ void TabBar::resizeEvent(QResizeEvent* event)
 // A tab moved between windows takes its microphone and camera indicators with it.
 void TabBar::tabInserted(int index)
 {
+    if (m_tab_widget) {
+        auto place = exchange(m_place_of_inserted_tab, {});
+        if (auto* tab = m_tab_widget->tab(index); tab && !tab->is_pinned()) {
+            if (place.has_value())
+                m_outline.tab_put_back(outline_key(tab), *place);
+            else
+                m_outline.tab_opened(outline_key(tab), outline_key(m_opener_of_inserted_tab), outline_order());
+        }
+        outline_changed();
+    }
     QTabBar::tabInserted(index);
     update_capture_indicators();
     if (m_tab_widget)
@@ -1189,6 +1215,7 @@ void TabBar::tabInserted(int index)
 
 void TabBar::tabRemoved(int index)
 {
+    outline_changed();
     QTabBar::tabRemoved(index);
     update_capture_indicators();
     if (m_tab_widget)
@@ -1318,9 +1345,10 @@ void TabBar::paintEvent(QPaintEvent*)
     }
 
     auto previously_selected_index = m_previously_selected_tab && m_tab_widget ? m_tab_widget->index_of(m_previously_selected_tab) : -1;
+    auto const branch = dragged_branch();
     for (int index = 0; index < count(); ++index) {
         // The tab being dragged follows the cursor as the drag's image, leaving a gap where it would be dropped.
-        if (index == dragged_index)
+        if (index == dragged_index || (!branch.isEmpty() && branch.contains(outline_key(m_tab_widget->tab(index)))))
             continue;
 
         // Unpinned tabs scroll under the pinned ones, so they never paint over them. The clips that each tab's title sets
@@ -1625,6 +1653,8 @@ void TabBar::paintEvent(QPaintEvent*)
     m_tabs_with_cut_titles = AK::move(tabs_with_cut_titles);
 
     painter.setClipping(false);
+    if (is_vertical)
+        paint_outline(painter, region, unpinned_clip, tab_text_color);
     // While the strip scrolls, it fades out at each end that has more tabs beyond it.
     if (!is_vertical) {
         auto strip = ChromeStyle::chrome_tab_strip_background(Theme::chrome_palette(*this));
@@ -1654,6 +1684,11 @@ void TabBar::contextMenuEvent(QContextMenuEvent* event)
 {
     if (!m_tab_widget)
         return;
+
+    if (auto row = outline_row_at(event->pos()); row >= 0 && m_outline_rows[row].kind == TabOutline::Row::Kind::Group) {
+        show_group_menu(*this, m_outline_rows[row].group, event->globalPos());
+        return;
+    }
 
     auto tab_index = tab_index_at(event->pos());
     if (tab_index < 0) {
@@ -1743,6 +1778,22 @@ bool TabBar::eventFilter(QObject* watched, QEvent* event)
 void TabBar::mousePressEvent(QMouseEvent* event)
 {
     m_wheel_scroll_animation->stop();
+    m_pressed_group = 0;
+    // A group folds once the button is released, as pressing its header can also start to drag it.
+    if (auto row = outline_row_at(event->pos()); event->button() == Qt::LeftButton && row >= 0 && m_outline_rows[row].kind == TabOutline::Row::Kind::Group) {
+        m_pressed_group = m_outline_rows[row].group;
+        m_pressed_tab = nullptr;
+        m_position_in_selected_tab_while_dragging = event->pos() - outline_row_rect(row, pinned_region()).topLeft();
+        m_drag_start_position = event->pos();
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && toggle_fold_at(event->pos())) {
+        m_pressed_tab = nullptr;
+        event->accept();
+        return;
+    }
+
     auto pressed_tab = tab_index_at(event->pos());
     m_pressed_tab = (m_tab_widget && pressed_tab >= 0) ? m_tab_widget->tab(pressed_tab) : nullptr;
 
@@ -1782,6 +1833,13 @@ void TabBar::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
+    if (m_pressed_group && event->buttons().testFlag(Qt::LeftButton)) {
+        if ((event->pos() - m_drag_start_position).manhattanLength() >= TAB_DRAG_START_DISTANCE)
+            start_group_drag();
+        event->accept();
+        return;
+    }
+
     if (m_pressed_tab && event->buttons().testFlag(Qt::LeftButton)) {
         auto pressed_tab_index = m_tab_widget ? m_tab_widget->index_of(m_pressed_tab) : -1;
         if (pressed_tab_index < 0 || pressed_tab_index != currentIndex()) {
@@ -1816,15 +1874,49 @@ void TabBar::leaveEvent(QEvent* event)
 
 void TabBar::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (m_strip_drag_card && event->button() == Qt::LeftButton && m_dragged_group) {
+        // Released away from the tabs, the group stays where it was.
+        if (m_tab_widget->tab_drop_area_contains(*this, event->pos())) {
+            if (auto panel = panel_button_at(event->pos()))
+                move_group_to_panel(m_dragged_group, panel);
+            else if (auto drop = outline_drop_at(event->pos()); drop.has_value())
+                move_tabs_before(dragged_branch(), drop->before);
+        }
+        end_strip_drag();
+        clear_drop_preview();
+        outline_changed();
+        event->accept();
+        return;
+    }
+
     if (m_strip_drag_card && event->button() == Qt::LeftButton) {
         auto dragged_tab = s_active_tab_dragged_tab;
         auto drop_index = drop_index_at(event->pos());
+        auto outline_drop = outline_drop_at(event->pos());
+        auto panel = dragged_tab && !dragged_tab->is_pinned() ? panel_button_at(event->pos()) : 0;
+        if (panel || outline_drop.has_value()) {
+            if (panel)
+                move_to_panel(outline_key(dragged_tab), panel);
+            else
+                drop_branch(*outline_drop);
+            end_strip_drag();
+            clear_drop_preview();
+            outline_changed();
+            event->accept();
+            return;
+        }
         end_strip_drag();
         if (auto* source_window = qobject_cast<BrowserWindow*>(window()); source_window && dragged_tab) {
             if (auto current_index = source_window->tab_index(dragged_tab); current_index >= 0)
                 source_window->move_tab_to_window(current_index, *source_window, drop_index);
         }
         clear_drop_preview();
+        event->accept();
+        return;
+    }
+
+    if (auto group = exchange(m_pressed_group, 0); group && event->button() == Qt::LeftButton) {
+        toggle_group(group);
         event->accept();
         return;
     }
@@ -1850,6 +1942,12 @@ void TabBar::mouseReleaseEvent(QMouseEvent* event)
 
 void TabBar::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    // NB: Qt sends the second of two quick presses here only.
+    if (auto row = outline_row_at(event->pos()); row >= 0 && outline_fold_rect(row, pinned_region()).contains(event->pos())) {
+        mousePressEvent(event);
+        return;
+    }
+
     if (window_has_chrome_in_titlebar(*this) && tab_index_at(event->pos()) < 0 && event->button() == Qt::LeftButton) {
         toggle_window_maximized();
         event->accept();
@@ -1963,6 +2061,9 @@ int TabBar::drop_slot_at(QPoint const& position) const
     if (count() == 0)
         return 0;
 
+    if (drags_along_outline())
+        return outline_slot_at(position);
+
     // A drag never moves a tab across the boundary between the pinned and unpinned tabs, so only the dragged tab's own
     // group has slots for it. Of those, the slot is the one whose place is nearest.
     auto pinned_count = pinned_tab_count();
@@ -2002,6 +2103,15 @@ int TabBar::drop_slot_at(QPoint const& position) const
 // moving it out of the way comes first.
 int TabBar::drop_index_at(QPoint const& position) const
 {
+    if (drags_along_outline()) {
+        if (auto drop = outline_drop_at(position); drop.has_value()) {
+            auto index = drop->before ? m_tab_widget->index_of(reinterpret_cast<Tab*>(drop->before)) : -1;
+            return index >= 0 ? index : count();
+        }
+        auto slot = outline_slot_at(position);
+        return slot < m_outline_rows.size() ? pinned_tab_count() + m_outline_rows[slot].position : count();
+    }
+
     auto drop_slot = drop_slot_at(position);
     auto dragged_index = dragged_tab_index();
     return dragged_index.has_value() && drop_slot > *dragged_index ? drop_slot + 1 : drop_slot;
@@ -2053,6 +2163,8 @@ TabBar::DropPreview TabBar::drop_preview_for_slot(Optional<int> slot) const
     preview.tab_shifts.resize(count());
     if (!slot.has_value())
         return preview;
+    if (drags_along_outline())
+        return outline_preview_for_slot(*slot);
 
     auto move_to = [&](int index, QRect const& target) {
         auto tab_rect = visual_tab_rect(index);
@@ -2111,6 +2223,8 @@ TabBar::DropPreview TabBar::current_drop_preview() const
     DropPreview preview;
     for (int index = 0; index < count(); ++index)
         preview.tab_shifts.append(current_tab_shift(index));
+    for (int row = 0; row < m_outline_rows.size(); ++row)
+        preview.row_shifts.append(current_row_shift(row));
     preview.strip_growth = current_strip_growth();
     preview.pinned_region_growth = current_pinned_region_growth();
     return preview;
@@ -2271,6 +2385,9 @@ void TabBar::did_replace_tab(Tab const& old_tab, Tab& new_tab)
     if (m_opening_tabs.remove(&old_tab))
         m_opening_tabs.set(&new_tab);
 
+    m_outline.replace_tab(outline_key(&old_tab), outline_key(&new_tab));
+    outline_changed();
+
     // The old tab's indicators go with it, which no removal or insertion of a tab reports here.
     update_capture_indicators();
 }
@@ -2372,12 +2489,19 @@ QRect TabBar::shifted_tab_rect(int index) const
     };
 }
 
+QRect TabBar::drag_source_rect(int index) const
+{
+    if (auto row = m_dragged_group ? outline_row_of_group(m_dragged_group) : -1; row >= 0)
+        return outline_row_rect(row, pinned_region());
+    return visual_tab_rect(index);
+}
+
 // The card a dragged tab is drawn as. A horizontal tab's card is the selected tab's body, which starts a little below
 // the top of the tab, and leaves out the room for its foot at either end of the strip. A vertical tab's card is the
 // selected tab's own card, which is inset from the tab's row.
 QRect TabBar::tab_drag_card_rect(int index) const
 {
-    auto tab_rect = visual_tab_rect(index);
+    auto tab_rect = drag_source_rect(index);
     switch (tab_layout()) {
     case TabLayout::Horizontal:
         return horizontal_selected_tab_body_rect(QRectF(tab_rect), horizontal_tab_end_room(index)).toAlignedRect();
@@ -2556,7 +2680,7 @@ void TabBar::start_strip_drag(int index)
             m_previously_selected_tab = nullptr;
     }
     m_tab_drag_pixmap = render_tab_drag_pixmap(index);
-    m_tab_drag_card_offset = tab_drag_card_rect(index).topLeft() - visual_tab_rect(index).topLeft();
+    m_tab_drag_card_offset = tab_drag_card_rect(index).topLeft() - drag_source_rect(index).topLeft();
     m_strip_drag_card = new TabDragCard(*window(), m_tab_drag_pixmap);
 
     s_active_tab_drag_source = m_tab_widget;
@@ -2579,16 +2703,29 @@ void TabBar::start_strip_drag(int index)
     update_strip_drag(mapFromGlobal(QCursor::pos()));
 }
 
+void TabBar::start_group_drag()
+{
+    for (auto key : outline_order()) {
+        if (m_outline.group_of(key) != m_pressed_group)
+            continue;
+        m_dragged_group = exchange(m_pressed_group, 0);
+        start_strip_drag(m_tab_widget->index_of(reinterpret_cast<Tab*>(key)));
+        return;
+    }
+    m_pressed_group = 0;
+}
+
 void TabBar::update_strip_drag(QPoint position)
 {
     auto dragged_tab = s_active_tab_dragged_tab;
-    if (!dragged_tab || m_tab_widget->index_of(dragged_tab) < 0) {
+    if (!dragged_tab || m_tab_widget->index_of(dragged_tab) < 0 || (m_dragged_group && outline_row_of_group(m_dragged_group) < 0)) {
         end_strip_drag();
         clear_drop_preview();
         return;
     }
 
-    if (!m_tab_widget->tab_drop_area_contains(*this, position)) {
+    auto is_over_tabs = m_tab_widget->tab_drop_area_contains(*this, position);
+    if (!is_over_tabs && !m_dragged_group) {
         auto card = m_tab_drag_pixmap;
         end_strip_drag();
         if (compositor_moves_dragged_windows())
@@ -2605,8 +2742,21 @@ void TabBar::update_strip_drag(QPoint position)
         card_position.setY(card_rect.top());
     else if (!dragged_tab->is_pinned() || !pinned_tabs_are_tiles())
         card_position.setX(card_rect.left());
+    // The card is indented as the tab would be where it is dropped.
+    if (auto drop = outline_drop_at(position); drop.has_value() && !m_dragged_group) {
+        if (auto row = outline_row_of(m_tab_widget->index_of(dragged_tab)); row >= 0)
+            card_position.rx() += outline_indent(drop->level) - outline_indent(m_outline_rows[row].level);
+    }
+    // Over the panel buttons, the card stays below them, so that they show where the tab goes.
+    auto panel = dragged_tab->is_pinned() ? 0 : panel_button_at(position);
+    if (tab_layout() != TabLayout::Horizontal)
+        card_position.setY(max(card_position.y(), 0));
     m_strip_drag_card->move(mapTo(window(), card_position) - QPoint(TAB_DRAG_IMAGE_MARGIN, TAB_DRAG_IMAGE_MARGIN));
-    update_drop_preview(position);
+    m_tab_widget->panel_strip()->set_drop_panel(panel);
+    if (panel || !is_over_tabs)
+        hide_drop_preview();
+    else
+        update_drop_preview(position);
 }
 
 void TabBar::end_strip_drag()
@@ -2614,6 +2764,7 @@ void TabBar::end_strip_drag()
     if (!m_strip_drag_card)
         return;
 
+    m_tab_widget->panel_strip()->set_drop_panel(0);
     delete m_strip_drag_card;
     m_strip_drag_card = nullptr;
     m_tab_drag_pixmap = {};
@@ -2625,6 +2776,7 @@ void TabBar::end_strip_drag()
     s_active_tab_drag_source = nullptr;
     s_active_tab_dragged_tab = nullptr;
     m_pressed_tab = nullptr;
+    m_dragged_group = 0;
     update_tab_button_geometry();
     update();
 }
@@ -2942,8 +3094,537 @@ QRect TabBar::vertical_tab_rect(int index, PinnedRegion const& region) const
         return { mix(tile.left(), row_in_column.left()), mix(tile.top(), row_in_column.top()), mix(tile.width(), row_in_column.width()), VERTICAL_TAB_HEIGHT };
     }
 
-    auto unpinned_index = index - region.count;
-    return { vertical_tabs_left(), VERTICAL_TAB_BAR_END_ROOM + region.height + (unpinned_index * VERTICAL_TAB_HEIGHT) - m_scroll_offset, vertical_bar_width(), VERTICAL_TAB_HEIGHT };
+    // A tab of another panel, or in a folded branch, has no row.
+    auto row = outline_row_of(index);
+    if (row < 0)
+        return {};
+    return outline_row_rect(row, region).adjusted(outline_indent(m_outline_rows[row].level), 0, 0, 0);
+}
+
+TabOutline::Order TabBar::outline_order() const
+{
+    TabOutline::Order order;
+    if (!m_tab_widget)
+        return order;
+    for (int index = pinned_tab_count(); index < count(); ++index) {
+        if (auto* tab = m_tab_widget->tab(index))
+            order.append(outline_key(tab));
+    }
+    return order;
+}
+
+void TabBar::update_outline_rows()
+{
+    if (!m_tab_widget || m_outline_is_moving_tabs)
+        return;
+
+    auto order = outline_order();
+    m_outline.normalize(order);
+    m_outline_rows = m_outline.rows(order, outline_key(m_tab_widget->tab(currentIndex())));
+    m_outline_row_by_tab.clear();
+    for (int row = 0; row < m_outline_rows.size(); ++row) {
+        if (m_outline_rows[row].kind == TabOutline::Row::Kind::Tab)
+            m_outline_row_by_tab.insert(order[m_outline_rows[row].position], row);
+    }
+}
+
+void TabBar::outline_changed()
+{
+    if (m_outline_is_moving_tabs)
+        return;
+
+    update_outline_rows();
+    if (m_tab_widget && m_tab_widget->tab_updates_deferred())
+        return;
+    updateGeometry();
+    set_scroll_offset(m_scroll_offset);
+    update_tab_button_geometry();
+    update();
+    emit outline_updated();
+}
+
+int TabBar::index_after_branch(Tab const& tab) const
+{
+    auto order = outline_order();
+    auto last = m_outline.branch(outline_key(&tab), order).last();
+    auto position = order.indexOf(last);
+    return position < 0 ? pinned_tab_count() : pinned_tab_count() + static_cast<int>(position) + 1;
+}
+
+int TabBar::outline_row_of(int index) const
+{
+    auto* tab = m_tab_widget ? m_tab_widget->tab(index) : nullptr;
+    return tab ? m_outline_row_by_tab.value(outline_key(tab), -1) : -1;
+}
+
+int TabBar::outline_row_of_group(int group) const
+{
+    for (int row = 0; row < m_outline_rows.size(); ++row) {
+        if (m_outline_rows[row].kind == TabOutline::Row::Kind::Group && m_outline_rows[row].group == group)
+            return row;
+    }
+    return -1;
+}
+
+QRect TabBar::outline_row_rect(int row, PinnedRegion const& region) const
+{
+    return { vertical_tabs_left(), VERTICAL_TAB_BAR_END_ROOM + region.height + (row * VERTICAL_TAB_HEIGHT) - m_scroll_offset, vertical_bar_width(), VERTICAL_TAB_HEIGHT };
+}
+
+int TabBar::outline_row_at(QPoint const& position) const
+{
+    if (tab_layout() == TabLayout::Horizontal || !rect().contains(position))
+        return -1;
+
+    auto region = pinned_region();
+    if (position.y() < VERTICAL_TAB_BAR_END_ROOM + region.fixed_height())
+        return -1;
+    auto y = position.y() - VERTICAL_TAB_BAR_END_ROOM - region.height + m_scroll_offset;
+    if (y < 0)
+        return -1;
+    auto row = y / VERTICAL_TAB_HEIGHT;
+    return row < m_outline_rows.size() ? row : -1;
+}
+
+int TabBar::outline_indent(int level) const
+{
+    if (tab_layout() != TabLayout::VerticalExpanded)
+        return 0;
+    // NB: The sidebar also takes this layout at the start of its hover expansion, when it is hardly wider than an icon.
+    return min(min(level, OUTLINE_MAX_INDENTED_LEVEL) * OUTLINE_INDENT, max(0, vertical_bar_width() - VERTICAL_TABS_COLLAPSED_WIDTH) / 2);
+}
+
+QRect TabBar::outline_fold_rect(int row, PinnedRegion const& region) const
+{
+    auto const& entry = m_outline_rows[row];
+    auto rect = outline_row_rect(row, region);
+    if (entry.kind == TabOutline::Row::Kind::Group)
+        return rect;
+    if (!entry.has_children || tab_layout() != TabLayout::VerticalExpanded)
+        return {};
+    return { rect.left() + outline_indent(entry.level) + TAB_CARD_SHAPE_HORIZONTAL_INSET - 2, rect.top(), OUTLINE_FOLD_HIT_WIDTH, rect.height() };
+}
+
+// Moves the tabs next to each other, in the given order.
+void TabBar::move_tabs_before(QList<TabOutline::Key> const& tabs, TabOutline::Key before)
+{
+    TabOutline::Order order;
+    for (auto key : outline_order()) {
+        if (!tabs.contains(key))
+            order.append(key);
+    }
+    auto position = before ? order.indexOf(before) : -1;
+    if (position < 0)
+        position = order.size();
+
+    // NB: The outline is only right again once the last tab is in place.
+    m_outline_is_moving_tabs = true;
+    auto first = pinned_tab_count() + static_cast<int>(position);
+    auto last = first + static_cast<int>(tabs.size()) - 1;
+    for (int i = 0; i < tabs.size(); ++i) {
+        auto from = m_tab_widget->index_of(reinterpret_cast<Tab*>(tabs[i]));
+        auto to = from < first ? last : first + i;
+        if (from >= 0 && from != to)
+            moveTab(from, to);
+    }
+    m_outline_is_moving_tabs = false;
+}
+
+// NB: The tabs of the other panels can sit between those of the branch, and would split it in the new panel.
+void TabBar::move_to_panel(TabOutline::Key tab, int panel)
+{
+    move_tabs_before(m_outline.branch(tab, outline_order()), 0);
+    m_outline.move_to_panel(tab, panel, outline_order());
+    outline_changed();
+}
+
+void TabBar::move_group_to_panel(int group, int panel)
+{
+    QList<TabOutline::Key> tabs;
+    for (auto key : outline_order()) {
+        if (m_outline.group_of(key) == group)
+            tabs.append(key);
+    }
+    move_tabs_before(tabs, 0);
+    m_outline.move_group_to_panel(group, panel);
+    outline_changed();
+}
+
+int TabBar::prepare_to_put_back(TabOutline::Place place, int wanted_index)
+{
+    auto position = m_outline.position_for(place, outline_order(), wanted_index - pinned_tab_count());
+    m_place_of_inserted_tab = AK::move(place);
+    return pinned_tab_count() + position;
+}
+
+void TabBar::create_group_with(TabOutline::Key tab, QString const& name, QColor color)
+{
+    if (!m_outline.panel_of(tab))
+        return;
+    // NB: A tab from inside a tree or a group moves below it, so as not to split it.
+    if (m_outline.parent_of(tab) || m_outline.group_of(tab))
+        move_to_group(tab, 0);
+    m_outline.create_group({ tab }, name, color);
+    outline_changed();
+}
+
+void TabBar::move_to_group(TabOutline::Key tab, int group)
+{
+    auto const order = outline_order();
+    if (!order.contains(tab))
+        return;
+
+    auto const branch = m_outline.branch(tab, order);
+    auto root = tab;
+    while (auto parent = m_outline.parent_of(root))
+        root = parent;
+    auto const tree = m_outline.branch(root, order);
+    auto const around = group ? group : m_outline.group_of(tab);
+
+    // The first tab below the group, or below the tree if there is no group.
+    TabOutline::Key before = 0;
+    auto passed = false;
+    for (auto key : order) {
+        if (branch.contains(key) || m_outline.panel_of(key) != m_outline.panel_of(tab))
+            continue;
+        if (around ? m_outline.group_of(key) == around : tree.contains(key)) {
+            passed = true;
+            before = 0;
+        } else if (passed && !before) {
+            before = key;
+        }
+    }
+    if (passed)
+        move_tabs_before(branch, before);
+    m_outline.set_parent(tab, 0);
+    if (group)
+        m_outline.add_to_group(tab, group);
+    else
+        m_outline.leave_group(tab);
+    outline_changed();
+}
+
+void TabBar::close_group(int group)
+{
+    QList<QPointer<Tab>> tabs;
+    for (auto key : outline_order()) {
+        if (m_outline.group_of(key) == group)
+            tabs.prepend(reinterpret_cast<Tab*>(key));
+    }
+    for (auto const& tab : tabs) {
+        if (auto index = tab ? m_tab_widget->index_of(tab) : -1; index >= 0)
+            emit tabCloseRequested(index);
+    }
+}
+
+bool TabBar::are_in_same_panel(Tab const& a, Tab const& b) const
+{
+    // NB: Pinned tabs show in every panel, so they count as being in the active one.
+    auto panel_of = [&](Tab const& tab) { return tab.is_pinned() ? m_outline.active_panel() : m_outline.panel_of(outline_key(&tab)); };
+    return tab_layout() == TabLayout::Horizontal || panel_of(a) == panel_of(b);
+}
+
+int TabBar::tab_to_select_after_closing(int index) const
+{
+    auto row = tab_layout() == TabLayout::Horizontal ? -1 : outline_row_of(index);
+    if (row < 0)
+        return -1;
+    auto pinned_count = pinned_tab_count();
+    for (int other = row + 1; other < m_outline_rows.size(); ++other) {
+        if (m_outline_rows[other].kind == TabOutline::Row::Kind::Tab)
+            return pinned_count + m_outline_rows[other].position;
+    }
+    for (int other = row - 1; other >= 0; --other) {
+        if (m_outline_rows[other].kind == TabOutline::Row::Kind::Tab)
+            return pinned_count + m_outline_rows[other].position;
+    }
+    return -1;
+}
+
+QList<int> TabBar::shown_tabs() const
+{
+    QList<int> tabs;
+    auto fixed_count = tab_layout() == TabLayout::Horizontal ? count() : pinned_tab_count();
+    for (int index = 0; index < fixed_count; ++index)
+        tabs.append(index);
+    if (tab_layout() == TabLayout::Horizontal)
+        return tabs;
+    for (auto const& row : m_outline_rows) {
+        if (row.kind == TabOutline::Row::Kind::Tab)
+            tabs.append(fixed_count + row.position);
+    }
+    return tabs;
+}
+
+bool TabBar::drags_along_outline() const
+{
+    return tab_layout() != TabLayout::Horizontal && s_active_tab_dragged_tab && !dragging_pinned_tab();
+}
+
+QList<TabOutline::Key> TabBar::dragged_branch() const
+{
+    auto index = dragged_tab_index();
+    if (!index.has_value() || !drags_along_outline())
+        return {};
+    auto const order = outline_order();
+    if (!m_dragged_group)
+        return m_outline.branch(outline_key(m_tab_widget->tab(*index)), order);
+    QList<TabOutline::Key> tabs;
+    for (auto key : order) {
+        if (m_outline.group_of(key) == m_dragged_group)
+            tabs.append(key);
+    }
+    return tabs;
+}
+
+bool TabBar::is_dragged_row(TabOutline::Row const& row, QList<TabOutline::Key> const& branch, TabOutline::Order const& order) const
+{
+    if (branch.isEmpty())
+        return false;
+    return row.kind == TabOutline::Row::Kind::Group ? row.group == m_dragged_group : branch.contains(order[row.position]);
+}
+
+QList<TabOutline::Row> TabBar::resting_rows() const
+{
+    auto const order = outline_order();
+    auto const branch = dragged_branch();
+    QList<TabOutline::Row> rows;
+    for (auto const& row : m_outline_rows) {
+        if (!is_dragged_row(row, branch, order))
+            rows.append(row);
+    }
+    return rows;
+}
+
+int TabBar::outline_slot_at(QPoint const& position) const
+{
+    auto region = pinned_region();
+    auto top = VERTICAL_TAB_BAR_END_ROOM + region.height - m_scroll_offset;
+    if (!dragged_tab_index().has_value())
+        return clamp(qRound((position.y() - top) / static_cast<qreal>(VERTICAL_TAB_HEIGHT)), 0, static_cast<int>(m_outline_rows.size()));
+
+    // The slot counts the rows that stay, which leaves out those being dragged.
+    auto const rows = resting_rows();
+    auto row_count = static_cast<int>(rows.size());
+    auto card_top = position.y() - m_position_in_selected_tab_while_dragging.y();
+    auto wanted = (card_top - top) / static_cast<qreal>(VERTICAL_TAB_HEIGHT);
+    if (!m_dragged_group)
+        return clamp(qRound(wanted), 0, row_count);
+
+    // A group goes between branches and other groups, never inside one.
+    auto nearest = row_count;
+    for (int slot = 0; slot < row_count; ++slot) {
+        auto splits = rows[slot].kind == TabOutline::Row::Kind::Tab && rows[slot].level > 0;
+        if (!splits && abs(slot - wanted) < abs(nearest - wanted))
+            nearest = slot;
+    }
+    return nearest;
+}
+
+// Moving the dragged tab sideways picks how deep it lands, among the depths that fit between the rows around it.
+Optional<TabBar::OutlineDrop> TabBar::outline_drop_at(QPoint const& position) const
+{
+    auto dragged_index = dragged_tab_index();
+    if (!dragged_index.has_value() || !drags_along_outline())
+        return {};
+    // NB: The first tab of a folded group has no row.
+    auto dragged_row = m_dragged_group ? outline_row_of_group(m_dragged_group) : outline_row_of(*dragged_index);
+    if (dragged_row < 0)
+        return {};
+
+    auto const order = outline_order();
+    auto const branch = dragged_branch();
+    auto const rows = resting_rows();
+
+    OutlineDrop drop;
+    drop.slot = outline_slot_at(position);
+    auto const* above = drop.slot > 0 ? &rows[drop.slot - 1] : nullptr;
+    auto const* below = drop.slot < rows.size() ? &rows[drop.slot] : nullptr;
+    auto lowest = below && below->kind == TabOutline::Row::Kind::Tab ? below->level : 0;
+    auto highest = !above ? 0 : above->kind == TabOutline::Row::Kind::Group ? 1
+                                                                            : above->level + 1;
+    auto wanted = m_outline_rows[dragged_row].level + qRound((position.x() - m_drag_start_position.x()) / static_cast<qreal>(OUTLINE_INDENT));
+    drop.level = clamp(wanted, lowest, max(lowest, highest));
+
+    if (drop.level > 0 && above) {
+        auto ancestor = above->kind == TabOutline::Row::Kind::Tab ? order[above->position] : 0;
+        for (auto level = above->level; ancestor && level >= drop.level; --level)
+            ancestor = m_outline.parent_of(ancestor);
+        drop.parent = ancestor;
+        if (!ancestor)
+            drop.group = above->group;
+    }
+    if (below) {
+        auto panel = m_outline.panel_of(branch.first());
+        for (auto i = below->position; i < order.size() && !drop.before; ++i) {
+            if (!branch.contains(order[i]) && m_outline.panel_of(order[i]) == panel)
+                drop.before = order[i];
+        }
+    }
+    return drop;
+}
+
+TabBar::DropPreview TabBar::outline_preview_for_slot(int slot) const
+{
+    DropPreview preview;
+    preview.tab_shifts.resize(count());
+    auto const order = outline_order();
+    auto const branch = dragged_branch();
+    auto is_dragged = [&](TabOutline::Row const& row) { return is_dragged_row(row, branch, order); };
+    // A tab from another window takes one row.
+    int gap = 0;
+    for (auto const& row : m_outline_rows)
+        gap += is_dragged(row) ? 1 : 0;
+    if (gap == 0) {
+        gap = 1;
+        preview.strip_growth = VERTICAL_TAB_HEIGHT;
+    }
+
+    auto pinned_count = pinned_tab_count();
+    int place = 0;
+    for (int row = 0; row < m_outline_rows.size(); ++row) {
+        qreal shift = 0;
+        if (!is_dragged(m_outline_rows[row])) {
+            shift = ((place < slot ? place : place + gap) - row) * VERTICAL_TAB_HEIGHT;
+            ++place;
+        }
+        preview.row_shifts.append(shift);
+        if (m_outline_rows[row].kind == TabOutline::Row::Kind::Tab)
+            preview.tab_shifts[pinned_count + m_outline_rows[row].position].y_offset = shift;
+    }
+    return preview;
+}
+
+qreal TabBar::current_row_shift(int row) const
+{
+    auto start = m_drop_preview_start.row_shifts.value(row, 0);
+    return start + ((m_drop_preview_target.row_shifts.value(row, 0) - start) * m_drop_preview_progress);
+}
+
+void TabBar::drop_branch(OutlineDrop const& drop)
+{
+    auto const branch = dragged_branch();
+    if (branch.isEmpty())
+        return;
+    auto tab = branch.first();
+    move_tabs_before(branch, drop.before);
+    m_outline.set_parent(tab, drop.parent);
+    if (drop.parent)
+        m_outline.set_folded(drop.parent, false);
+    else if (drop.group)
+        m_outline.add_to_group(tab, drop.group);
+    else
+        m_outline.leave_group(tab);
+}
+
+// The panel whose button is at a position in the tab bar, or 0 if it is the one shown already.
+int TabBar::panel_button_at(QPoint const& position) const
+{
+    auto* strip = m_tab_widget ? m_tab_widget->panel_strip() : nullptr;
+    if (!strip || !strip->isVisible())
+        return 0;
+    auto panel = strip->panel_at(strip->mapFromGlobal(mapToGlobal(position)));
+    return panel == m_outline.active_panel() ? 0 : panel;
+}
+
+static void paint_fold_chevron(QPainter& painter, QPointF center, bool folded, QColor const& color)
+{
+    constexpr auto r = OUTLINE_CHEVRON_RADIUS;
+    QPolygonF chevron;
+    if (folded)
+        chevron << center + QPointF(-r / 2, -r) << center + QPointF(r / 2, 0) << center + QPointF(-r / 2, r);
+    else
+        chevron << center + QPointF(-r, -r / 2) << center + QPointF(0, r / 2) << center + QPointF(r, -r / 2);
+    painter.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPolyline(chevron);
+}
+
+// Paints the headers of the groups, the bar along the tabs of each group, and the arrows that fold branches.
+void TabBar::paint_outline(QPainter& painter, PinnedRegion const& region, QRect const& clip, QColor const& text_color)
+{
+    auto is_collapsed = tab_layout() == TabLayout::VerticalCollapsed;
+    auto title_opacity = m_tab_widget ? m_tab_widget->vertical_tab_title_opacity() : 1.0;
+
+    auto const branch = dragged_branch();
+    auto const order = branch.isEmpty() ? TabOutline::Order {} : outline_order();
+    painter.save();
+    painter.setClipRect(clip);
+    for (int row = 0; row < m_outline_rows.size(); ++row) {
+        auto const& entry = m_outline_rows[row];
+        if (is_dragged_row(entry, branch, order))
+            continue;
+        auto rect = outline_row_rect(row, region).translated(0, qRound(current_row_shift(row)));
+        if (rect.bottom() < 0 || rect.top() > height())
+            continue;
+
+        auto const* group = m_outline.group(entry.group);
+        auto color = group && group->color.isValid() ? group->color : text_color;
+        if (entry.kind == TabOutline::Row::Kind::Tab) {
+            if (group) {
+                auto x = is_collapsed ? rect.left() : rect.left() + TAB_CARD_SHAPE_HORIZONTAL_INSET + 2;
+                painter.fillRect(QRect(x, rect.top(), OUTLINE_GROUP_BAR_WIDTH, rect.height()), color);
+            }
+            if (entry.has_children && !is_collapsed) {
+                painter.setOpacity(title_opacity);
+                auto card_left = rect.left() + outline_indent(entry.level) + TAB_CARD_SHAPE_HORIZONTAL_INSET;
+                paint_fold_chevron(painter, QPointF(card_left + (VERTICAL_TAB_CONTENT_LEADING_INSET / 2.0) - 1.5, rect.center().y() + 0.5), entry.folded, text_color);
+                painter.setOpacity(1.0);
+            }
+            continue;
+        }
+
+        if (!group)
+            continue;
+        QRectF card = is_collapsed ? collapsed_vertical_tab_shape_rect(QRectF(rect)) : tab_card_shape_rect(QRectF(rect));
+        auto fill = color;
+        fill.setAlphaF(0.22);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(card, VERTICAL_TAB_RADIUS, VERTICAL_TAB_RADIUS);
+
+        auto font = ChromeStyle::chrome_title_font();
+        font.setBold(true);
+        painter.setFont(font);
+        painter.setPen(text_color);
+        if (is_collapsed) {
+            painter.drawText(card, Qt::AlignCenter, group->name.left(1).toUpper());
+            continue;
+        }
+        paint_fold_chevron(painter, QPointF(card.left() + (VERTICAL_TAB_CONTENT_LEADING_INSET / 2.0) + 2, card.center().y()), entry.folded, text_color);
+        auto text_rect = card.adjusted(VERTICAL_TAB_CONTENT_LEADING_INSET + 6, 0, -TAB_CONTENT_HORIZONTAL_INSET, 0);
+        painter.setPen(text_color);
+        painter.setOpacity(title_opacity);
+        painter.drawText(text_rect, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(font).elidedText(group->name, Qt::ElideRight, text_rect.width()));
+        painter.setOpacity(1.0);
+    }
+    painter.restore();
+}
+
+bool TabBar::toggle_fold_at(QPoint const& position)
+{
+    auto row = outline_row_at(position);
+    if (row < 0 || !outline_fold_rect(row, pinned_region()).contains(position))
+        return false;
+
+    auto const entry = m_outline_rows[row];
+    if (entry.kind == TabOutline::Row::Kind::Group) {
+        toggle_group(entry.group);
+        return true;
+    }
+    m_outline.set_folded(outline_order()[entry.position], !entry.folded);
+    outline_changed();
+    return true;
+}
+
+void TabBar::toggle_group(int id)
+{
+    if (!m_outline.group(id))
+        return;
+    auto group = *m_outline.group(id);
+    group.folded = !group.folded;
+    m_outline.update_group(group);
+    outline_changed();
 }
 
 int TabBar::tab_index_at(QPoint const& position) const
@@ -2993,20 +3674,16 @@ int TabBar::tab_index_at(QPoint const& position) const
         return index < region.count ? index : -1;
     }
 
-    auto index = region.count + ((y - region.height + m_scroll_offset) / VERTICAL_TAB_HEIGHT);
-    if (index >= count())
+    auto row = outline_row_at(position);
+    if (row < 0 || m_outline_rows[row].kind != TabOutline::Row::Kind::Tab)
         return -1;
-
-    if (!visual_tab_rect(index).contains(position))
-        return -1;
-
-    return index;
+    return region.count + m_outline_rows[row].position;
 }
 
-QSize TabBar::vertical_size_hint(int tab_count) const
+QSize TabBar::vertical_size_hint() const
 {
     auto region = pinned_region();
-    return { vertical_tab_width(m_available_width, tab_layout()), (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + (max(0, tab_count - region.count) * VERTICAL_TAB_HEIGHT) };
+    return { vertical_tab_width(m_available_width, tab_layout()), (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + (static_cast<int>(m_outline_rows.size()) * VERTICAL_TAB_HEIGHT) };
 }
 
 bool TabBar::vertical_tabs_are_on_right() const
@@ -3019,7 +3696,7 @@ int TabBar::max_scroll_offset() const
     if (tab_layout() == TabLayout::Horizontal)
         return count() > 0 ? max(0, horizontal_tab_rect_in_strip(*this, count() - 1).right() + 1 - width()) : 0;
     auto region = pinned_region();
-    return max(0, (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + ((count() - region.count) * VERTICAL_TAB_HEIGHT) - height());
+    return max(0, (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + (static_cast<int>(m_outline_rows.size()) * VERTICAL_TAB_HEIGHT) - height());
 }
 
 void TabBar::set_scroll_offset(int offset)
@@ -3055,11 +3732,14 @@ void TabBar::ensure_tab_visible(int index)
     auto region = pinned_region();
     if (index < region.count && !region.scrolls)
         return;
+    auto row = index < region.count ? -1 : outline_row_of(index);
+    if (index >= region.count && row < 0)
+        return;
 
     // Where the tab sits in the part of the bar that scrolls.
     auto tab_top = index < region.count
         ? (index / region.columns) * region.row_pitch
-        : region.height + ((index - region.count) * VERTICAL_TAB_HEIGHT) - region.fixed_height();
+        : region.height + (row * VERTICAL_TAB_HEIGHT) - region.fixed_height();
     auto tab_bottom = tab_top + VERTICAL_TAB_HEIGHT;
     auto visible_height = height() - (2 * VERTICAL_TAB_BAR_END_ROOM) - region.fixed_height();
 
@@ -3319,18 +3999,16 @@ void TabBar::update_tab_button_geometry()
     };
 
     auto region = pinned_region();
+    auto const branch = dragged_branch();
     for (int index = 0; index < count(); ++index) {
         auto tab_rect = shifted_tab_rect(index);
-        if (!tab_rect.isValid())
-            continue;
-
         auto* close_button = tab_close_button(index);
         QWidget* speaker = tab_audio_button(index);
         auto* microphone = microphone_indicator(index);
         auto* camera = camera_indicator(index);
 
-        // An unpinned tab scrolled under the pinned tabs keeps its buttons out of sight.
-        if (region.count > 0 && !region.scrolls && index >= region.count && tab_rect.top() < region.height) {
+        // An unpinned tab without a row, or scrolled under the pinned tabs, keeps its buttons out of sight.
+        if (!tab_rect.isValid() || (!branch.isEmpty() && branch.contains(outline_key(m_tab_widget->tab(index)))) || (region.count > 0 && !region.scrolls && index >= region.count && tab_rect.top() < region.height)) {
             for (auto* button : { static_cast<QWidget*>(close_button), speaker, static_cast<QWidget*>(microphone), static_cast<QWidget*>(camera) }) {
                 if (button && button->isVisible())
                     button->setVisible(false);
@@ -3549,6 +4227,8 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
 #endif
     m_bookmarks_bar->set_sidebar(*m_vertical_tab_bar_column);
     m_bookmarks_menu_button->setParent(m_vertical_tab_bar_column);
+    m_panel_strip = new TabPanelStrip(*m_tab_bar, m_vertical_tab_bar_column);
+    m_panel_footer = new TabPanelFooter(m_vertical_tab_bar_column);
 
     m_vertical_tabs_toggle_button = new ChromeHeaderButton(m_vertical_tab_bar_column);
     m_vertical_tabs_toggle_button->setObjectName("LadybirdVerticalTabsToggleButton");
@@ -3654,6 +4334,7 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
         m_stacked_widget->removeWidget(widget);
         m_stacked_widget->insertWidget(to, widget);
         m_stacked_widget->setCurrentIndex(m_tab_bar->currentIndex());
+        m_tab_bar->outline_changed();
     });
 
     if constexpr (!use_native_macos_window_controls()) {
@@ -3734,7 +4415,7 @@ void TabWidget::size_hidden_page_of(Tab& page, URL::URL const& destination)
     }
 }
 
-void TabWidget::insert_tab(int index, Tab* widget, QString const& label)
+void TabWidget::insert_tab(int index, Tab* widget, QString const& label, Tab const* opener)
 {
     update_all_tabs_entries_soon();
 
@@ -3744,7 +4425,9 @@ void TabWidget::insert_tab(int index, Tab* widget, QString const& label)
     else
         connect(widget, &Tab::loaded, this, [this, widget] { did_get_view_of(*widget); }, Qt::SingleShotConnection);
 
+    m_tab_bar->set_opener_of_inserted_tab(opener);
     m_tab_bar->insertTab(index, label);
+    m_tab_bar->set_opener_of_inserted_tab(nullptr);
     if (!m_tab_updates_deferred)
         place_toolbar_over_page_column();
 
@@ -3796,6 +4479,8 @@ Tab* TabWidget::take_tab(int index)
     update_all_tabs_entries_soon();
 
     m_tab_bar->prepare_for_tab_removal(index);
+    // NB: The outline hands the tab's children to its parent, so it has to know before the tab leaves the strip.
+    m_tab_bar->outline().tab_closed(TabBar::outline_key(as<Tab>(widget)));
     m_stacked_widget->removeWidget(widget);
     forget_view_of(*as<Tab>(widget));
     m_toolbar->release_location_edit(*as<Tab>(widget));
@@ -4691,6 +5376,8 @@ bool TabWidget::cursor_is_over_vertical_tabs() const
     // The sidebar stays open while its bookmarks menu or one of its submenus is in use.
     if (m_bookmarks_menu_button->isVisible() && m_bookmarks_menu->isVisible())
         return true;
+    if (m_panel_footer->has_open_menu())
+        return true;
 
     if (m_vertical_tab_bar_column->underMouse() || m_tab_bar->underMouse() || m_new_tab_button->underMouse())
         return true;
@@ -5436,9 +6123,15 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
         delete top_row_layout;
     }
 
+    m_vertical_tab_bar_column_layout->addWidget(m_panel_strip);
+    m_panel_strip->show();
     m_vertical_tab_bar_column_layout->addWidget(m_tab_bar);
     m_vertical_tab_bar_column_layout->addWidget(m_new_tab_button, 0, vertical_tabs_are_on_right() ? Qt::AlignRight : Qt::AlignLeft);
     m_vertical_tab_bar_column_layout->addStretch(1);
+    // NB: With everything in the sidebar, it already has a footer with a bookmarks button.
+    if (!sidebar_toggle_stays_in_corner())
+        m_vertical_tab_bar_column_layout->addWidget(m_panel_footer);
+    m_panel_footer->setVisible(!sidebar_toggle_stays_in_corner());
 
     // The toolbar's other buttons sit at the bottom of the sidebar that holds it.
     if (m_vertical_tabs_expanded && toolbar_is_in_sidebar() && !toggle_moves_toolbar()) {
@@ -5763,6 +6456,9 @@ void TabWidget::update_vertical_tabs_button_layout()
     if (m_new_tab_button->minimumSize() != button_size || m_new_tab_button->maximumSize() != button_size)
         m_new_tab_button->setFixedSize(button_size);
     m_new_tab_button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_panel_strip->set_expanded(expanded);
+    m_panel_strip->set_layout_width(vertical_tabs_expanded_width() - vertical_tabs_horizontal_margin_width(TabLayout::VerticalExpanded));
+    m_panel_footer->set_expanded(expanded);
 }
 
 void TabWidget::update_tab_layout()
@@ -5875,6 +6571,9 @@ void TabWidget::recreate_icons()
     m_all_tabs_button->setIcon(create_chrome_icon(ChromeIcon::AllTabs, Theme::chrome_palette(*this), activity));
     m_bookmarks_menu_button->setIcon(create_chrome_icon(ChromeIcon::Bookmarks, Theme::chrome_palette(*this), activity));
     update_window_button_icons();
+    // NB: The icons are first made before the sidebar's footer is.
+    if (m_panel_footer)
+        m_panel_footer->recreate_icons();
 }
 
 void TabWidget::update_vertical_tabs_toggle_icon()

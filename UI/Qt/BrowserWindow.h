@@ -157,6 +157,7 @@ public:
             End,
             AfterCurrentTab,
             AfterTab,
+            ChildOf,
             AtIndex,
         };
 
@@ -164,6 +165,8 @@ public:
         static TabLocation end() { return { Kind::End, nullptr }; }
         static TabLocation after_current_tab() { return { Kind::AfterCurrentTab, nullptr }; }
         static TabLocation after_tab(Tab& tab) { return { Kind::AfterTab, &tab }; }
+        // Below the last descendant of the tab, as its child in the tree of vertical tabs.
+        static TabLocation child_of(Tab& tab) { return { Kind::ChildOf, &tab }; }
         static TabLocation at_index(int index) { return { Kind::AtIndex, nullptr, index }; }
 
     private:
@@ -237,6 +240,8 @@ public:
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
+    // Puts the tabs reopened from a closed window back in the panels and groups they had there.
+    void adopt_outline(SessionWindowId closed_window, QList<Tab*> const&);
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
@@ -254,7 +259,7 @@ public:
     void raise_for_close_prompt();
     // The tab showing this view, if it's one of this window's.
     Tab* tab_for_view(RemoteView const&) const;
-    Tab& create_new_tab(Web::HTML::ActivateTab, Optional<u64> hub_view_id);
+    Tab& create_new_tab(Web::HTML::ActivateTab, Optional<u64> hub_view_id, Tab const* opener = nullptr);
     virtual bool is_window_close_approved() const override;
     void report_activation_to_session_store();
     virtual void cancel_window_close_preflight() override;
@@ -470,6 +475,12 @@ private:
     IsPopupWindow m_is_popup_window { IsPopupWindow::No };
 
     Optional<SessionWindowId> m_session_window_id;
+    void restore_outline();
+    void remember_place_of_closed_tab(Tab const&);
+    // Returns the index to reopen the tab at, if it was closed alone.
+    Optional<int> prepare_to_put_back(SessionTabId, int wanted_index);
+    void save_outline();
+    QTimer* m_outline_save_timer { nullptr };
     // Whether the window closes, which its last report to the Hub tells.
     bool m_closing_for_hub { false };
     bool m_reported_closing_to_hub { false };

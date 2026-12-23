@@ -1,0 +1,95 @@
+#pragma once
+
+#include <UI/Qt/TabOutline.h>
+
+#include <QJsonObject>
+#include <QWidget>
+
+class QMenu;
+class QToolButton;
+
+namespace Ladybird {
+
+class Tab;
+class TabBar;
+
+// The row of panel buttons above vertical tabs. While the sidebar is collapsed, it only shows the active panel.
+class TabPanelStrip final : public QWidget {
+    Q_OBJECT
+
+public:
+    TabPanelStrip(TabBar&, QWidget* parent);
+
+    void set_expanded(bool);
+    // The strip keeps the height it has at this width, so that no tab moves while the sidebar opens.
+    void set_layout_width(int);
+    // Returns the panel whose button is at the position, or 0.
+    int panel_at(QPoint) const;
+    // Highlights the panel that a dragged tab would move to.
+    void set_drop_panel(int);
+
+private:
+    virtual bool event(QEvent*) override;
+    virtual void paintEvent(QPaintEvent*) override;
+    virtual void mousePressEvent(QMouseEvent*) override;
+    virtual void mouseMoveEvent(QMouseEvent*) override;
+    virtual void mouseDoubleClickEvent(QMouseEvent*) override;
+    virtual void leaveEvent(QEvent*) override;
+    virtual void wheelEvent(QWheelEvent*) override;
+    virtual void contextMenuEvent(QContextMenuEvent*) override;
+
+    int columns() const;
+    void update_height();
+    QRect cell_rect(int cell) const;
+    int cell_at(QPoint) const;
+    void activate(int panel);
+    void add_panel();
+
+    TabBar& m_tab_bar;
+    bool m_expanded { true };
+    int m_layout_width { 0 };
+    int m_hovered_cell { -1 };
+    int m_drop_panel { 0 };
+    int m_wheel_delta { 0 };
+};
+
+// The buttons at the bottom of the sidebar: recently closed tabs, bookmarks and history.
+class TabPanelFooter final : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit TabPanelFooter(QWidget* parent);
+
+    void set_expanded(bool);
+    void recreate_icons();
+    bool has_open_menu() const;
+
+private:
+    void show_recently_closed();
+
+    QMenu* m_bookmarks_menu { nullptr };
+    QMenu* m_closed_menu { nullptr };
+    QToolButton* m_closed_button { nullptr };
+    QToolButton* m_bookmarks_button { nullptr };
+    QToolButton* m_history_button { nullptr };
+};
+
+// Keeps the panels, groups and trees of windows in a file beside the session database, which stays as Ladybird made it.
+class TabPanelsFile {
+public:
+    // Nothing is saved until this is called.
+    static void set_directory(QString const&);
+    // Returns the last saved panels, without tabs, for a window that was not saved.
+    static QJsonObject load(qint64 window_id);
+    static void save(qint64 window_id, QJsonObject outline);
+    // Remembers where a closed tab was, for when it reopens. The next save writes it.
+    static void tab_closed(qint64 tab_id, QJsonObject place);
+    static QJsonObject take_closed_tab(qint64 tab_id);
+};
+
+// Fill the submenus of a tab's context menu that move it to another panel or group.
+void fill_panels_menu(QMenu&, TabBar&, Tab&);
+void fill_groups_menu(QMenu&, TabBar&, Tab&);
+void show_group_menu(TabBar&, int group, QPoint global_position);
+
+}

@@ -45,6 +45,7 @@
 #    include <UI/Qt/MacWindow.h>
 #endif
 #include <UI/Qt/TabBar.h>
+#include <UI/Qt/TabPanels.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/WebContentView.h>
 #include <UI/Qt/WheelInput.h>
@@ -87,6 +88,8 @@
 namespace Ladybird {
 
 static BrowserWindow* s_resize_cursor_owner;
+
+static constexpr int OUTLINE_SAVE_DELAY_MS = 1000;
 
 static constexpr int LADYBIRD_MENU_WIDTH = 280;
 static constexpr int WINDOW_RESIZE_BORDER_WIDTH = 6;
@@ -579,6 +582,15 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
         report_window_to_hub();
     });
 
+    if (m_is_private == WebView::IsPrivate::No && m_is_popup_window == IsPopupWindow::No) {
+        restore_outline();
+        m_outline_save_timer = new QTimer(this);
+        m_outline_save_timer->setSingleShot(true);
+        m_outline_save_timer->setInterval(OUTLINE_SAVE_DELAY_MS);
+        connect(m_outline_save_timer, &QTimer::timeout, this, &BrowserWindow::save_outline);
+        connect(m_tabs_container->tab_bar(), &TabBar::outline_updated, m_outline_save_timer, qOverload<>(&QTimer::start));
+    }
+
     if (hub_view_id.has_value()) {
         create_new_tab(Web::HTML::ActivateTab::Yes, hub_view_id);
     } else {
@@ -673,9 +685,10 @@ void BrowserWindow::initialize_application_actions()
 
     for_each_tab_shortcut([this](auto const& key, Optional<int> index) {
         new QShortcut(key, this, [this, index] {
-            int last = m_tabs_container->count() - 1;
-            if (last > 0)
-                m_tabs_container->set_current_index(min(index.value_or(last), last));
+            auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+            auto last = static_cast<int>(tabs.size()) - 1;
+            if (last >= 0)
+                m_tabs_container->set_current_index(tabs[min(index.value_or(last), last)]);
         });
     });
 }
@@ -978,6 +991,65 @@ void BrowserWindow::restore_tabs(Vector<RestoredSessionTab> const& tabs, i64 act
         if (i != active_index)
             create_restored_tab(tabs[i], static_cast<int>(i), !tabs[i].pinned);
     }
+    restore_outline();
+}
+
+static qint64 session_id_of_outline_key(TabOutline::Key key)
+{
+    return reinterpret_cast<Tab*>(key)->session_tab_id().value_or(0);
+}
+
+void BrowserWindow::restore_outline()
+{
+    if (m_is_private == WebView::IsPrivate::Yes || !m_session_window_id.has_value())
+        return;
+    auto& tab_bar = *m_tabs_container->tab_bar();
+    tab_bar.outline().restore(TabPanelsFile::load(*m_session_window_id), tab_bar.outline_order(), session_id_of_outline_key);
+    if (m_current_tab)
+        tab_bar.outline().reveal(TabBar::outline_key(m_current_tab));
+    tab_bar.outline_changed();
+}
+
+void BrowserWindow::adopt_outline(SessionWindowId closed_window, QList<Tab*> const& tabs)
+{
+    if (m_is_private == WebView::IsPrivate::Yes)
+        return;
+    QList<TabOutline::Key> keys;
+    for (auto* tab : tabs)
+        keys.append(TabBar::outline_key(tab));
+    auto& tab_bar = *m_tabs_container->tab_bar();
+    tab_bar.outline().adopt(TabPanelsFile::load(closed_window), keys, tab_bar.outline_order(), session_id_of_outline_key);
+    tab_bar.outline_changed();
+}
+
+void BrowserWindow::remember_place_of_closed_tab(Tab const& tab)
+{
+    if (!m_outline_save_timer || !m_session_window_id.has_value() || !tab.session_tab_id().has_value() || tab.is_pinned())
+        return;
+    auto place = m_tabs_container->tab_bar()->outline().place_to_json(TabBar::outline_key(&tab), session_id_of_outline_key);
+    place["window"] = QString::number(*m_session_window_id);
+    TabPanelsFile::tab_closed(*tab.session_tab_id(), place);
+}
+
+Optional<int> BrowserWindow::prepare_to_put_back(SessionTabId tab_id, int wanted_index)
+{
+    if (m_is_private == WebView::IsPrivate::Yes)
+        return {};
+    auto const saved = TabPanelsFile::take_closed_tab(tab_id);
+    if (saved.isEmpty())
+        return {};
+    auto& tab_bar = *m_tabs_container->tab_bar();
+    auto same_window = m_session_window_id.has_value() && saved["window"].toString() == QString::number(*m_session_window_id);
+    return tab_bar.prepare_to_put_back(tab_bar.outline().place_from_json(saved, same_window, tab_bar.outline_order(), session_id_of_outline_key), wanted_index);
+}
+
+void BrowserWindow::save_outline()
+{
+    if (!m_outline_save_timer || !m_session_window_id.has_value())
+        return;
+    m_outline_save_timer->stop();
+    auto const& tab_bar = *m_tabs_container->tab_bar();
+    TabPanelsFile::save(*m_session_window_id, tab_bar.outline().to_json(tab_bar.outline_order(), session_id_of_outline_key));
 }
 
 SessionStore& BrowserWindow::session() const
@@ -1045,7 +1117,7 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
     return *tab;
 }
 
-Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional<u64> hub_view_id)
+Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional<u64> hub_view_id, Tab const* opener)
 {
     cancel_window_close_preflight();
     if (!hub_view_id.has_value())
@@ -1058,7 +1130,10 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional
         set_current_tab(tab);
     }
 
-    m_tabs_container->add_tab(tab, "New Tab");
+    if (opener && !opener->is_pinned())
+        m_tabs_container->insert_tab(m_tabs_container->tab_bar()->index_after_branch(*opener), tab, "New Tab", opener);
+    else
+        m_tabs_container->add_tab(tab, "New Tab");
     if (activate_tab == Web::HTML::ActivateTab::Yes)
         m_tabs_container->set_current_tab(tab);
 
@@ -1164,6 +1239,7 @@ Tab& BrowserWindow::insert_new_tab(Tab& new_tab, Web::HTML::ActivateTab activate
         set_current_tab(tab);
     }
 
+    Tab const* opener = nullptr;
     auto insertion_index = m_tabs_container->count();
     switch (location.kind()) {
     case TabLocation::Kind::End:
@@ -1177,17 +1253,26 @@ Tab& BrowserWindow::insert_new_tab(Tab& new_tab, Web::HTML::ActivateTab activate
         }
         break;
     case TabLocation::Kind::AfterTab:
+        // NB: The new tab goes below the descendants of the source tab, or it would become one of them.
         if (auto* source_tab = location.tab(); source_tab) {
             if (auto source_tab_index = tab_index(source_tab); source_tab_index != -1)
-                insertion_index = source_tab_index + 1;
+                insertion_index = source_tab->is_pinned() ? source_tab_index + 1 : m_tabs_container->tab_bar()->index_after_branch(*source_tab);
+        }
+        break;
+    case TabLocation::Kind::ChildOf:
+        if (auto* source_tab = location.tab(); source_tab && tab_index(source_tab) != -1) {
+            opener = source_tab;
+            insertion_index = m_tabs_container->tab_bar()->index_after_branch(*source_tab);
         }
         break;
     case TabLocation::Kind::AtIndex:
         insertion_index = location.index();
         break;
     }
+    if (reopened.has_value())
+        insertion_index = prepare_to_put_back(reopened->tab_id, insertion_index).value_or(insertion_index);
     // A new tab is unpinned, so it never lands inside the pinned group.
-    m_tabs_container->insert_tab(constrain_insertion_index(insertion_index, false), tab, "New Tab");
+    m_tabs_container->insert_tab(constrain_insertion_index(insertion_index, false), tab, "New Tab", opener);
 
     if (activate_tab == Web::HTML::ActivateTab::Yes)
         m_tabs_container->set_current_tab(tab);
@@ -1276,7 +1361,7 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
                 raise_window_after_fullscreen_exit(popup_window, *this);
 #endif
         } else {
-            create_new_tab(activate_tab, hub_view_id);
+            create_new_tab(activate_tab, hub_view_id, tab);
         }
     };
 }
@@ -1565,6 +1650,8 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
         return false;
     if (stop_downloads && m_tabs_container->count() == 1)
         stop_downloads();
+    if (keep_for_reopening == SessionStore::KeepForReopening::Yes)
+        remember_place_of_closed_tab(*tab);
     {
         auto batch = batch_reports_to_hub();
         // An extension can name the tab to select on close. It may have moved or closed since
@@ -1577,6 +1664,10 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
                     break;
                 }
             }
+        }
+        if (index == m_tabs_container->current_index()) {
+            if (auto next = m_tabs_container->tab_bar()->tab_to_select_after_closing(index); next >= 0)
+                m_tabs_container->set_current_index(next);
         }
         m_tabs_container->remove_tab(index);
     }
@@ -1991,7 +2082,7 @@ void BrowserWindow::request_to_close_tabs(Tab& tab, TabsToClose which)
     Vector<QPointer<Tab>> tabs;
     for (int i = max(first, pinned_tab_count()); i < tab_count(); ++i) {
         auto* target = tab_at(i);
-        if (target == &tab)
+        if (target == &tab || !m_tabs_container->tab_bar()->are_in_same_panel(tab, *target))
             continue;
         tabs.append(target);
     }
@@ -2405,10 +2496,11 @@ void BrowserWindow::open_next_tab()
     if (m_tabs_container->count() <= 1)
         return;
 
-    auto next_index = m_tabs_container->current_index() + 1;
-    if (next_index >= m_tabs_container->count())
-        next_index = 0;
-    m_tabs_container->set_current_index(next_index);
+    auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+    if (tabs.isEmpty())
+        return;
+    auto next = tabs.indexOf(m_tabs_container->current_index()) + 1;
+    m_tabs_container->set_current_index(tabs[next % tabs.size()]);
 }
 
 void BrowserWindow::open_previous_tab()
@@ -2416,10 +2508,11 @@ void BrowserWindow::open_previous_tab()
     if (m_tabs_container->count() <= 1)
         return;
 
-    auto next_index = m_tabs_container->current_index() - 1;
-    if (next_index < 0)
-        next_index = m_tabs_container->count() - 1;
-    m_tabs_container->set_current_index(next_index);
+    auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+    if (tabs.isEmpty())
+        return;
+    auto position = tabs.indexOf(m_tabs_container->current_index());
+    m_tabs_container->set_current_index(position > 0 ? tabs[position - 1] : tabs.last());
 }
 
 void BrowserWindow::show_find_in_page()
@@ -3111,6 +3204,8 @@ void BrowserWindow::closeEvent(QCloseEvent* event)
     QMainWindow::closeEvent(event);
 
     if (event->isAccepted() && m_session_window_id.has_value()) {
+        // NB: The tabs lose their session IDs below, which the file knows them by.
+        save_outline();
         SessionStore::WindowClosing closing {
             .window_id = *m_session_window_id,
             .active_tab_index = active_tab_index,

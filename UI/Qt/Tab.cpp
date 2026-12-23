@@ -38,6 +38,7 @@
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/SiteSettingsPopover.h>
 #include <UI/Qt/StringUtils.h>
+#include <UI/Qt/TabPanels.h>
 #include <UI/Qt/SuggestionProvider.h>
 #include <UI/Qt/SystemAppearance.h>
 #include <UI/Qt/Theme.h>
@@ -590,6 +591,9 @@ void Tab::create_tab_context_menu()
     m_context_menu->addAction(mute_tab_action);
     m_context_menu->addAction(unload_tab_action);
     m_context_menu->addSeparator();
+    auto* panels_menu = m_context_menu->addMenu("Move to &Panel");
+    auto* groups_menu = m_context_menu->addMenu("Tab &Group");
+    m_context_menu->addSeparator();
     m_context_menu->addAction(move_to_new_window_action);
     m_context_menu->addAction(copy_link_action);
     m_context_menu->addSeparator();
@@ -599,10 +603,15 @@ void Tab::create_tab_context_menu()
     m_context_menu->addSeparator();
     m_context_menu->addAction(Application::the().reopen_recently_closed_tab_action());
 
-    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action]() {
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, panels_menu, groups_menu]() {
         auto is_horizontal = m_window->tab_widget().tab_bar()->tab_layout() == TabLayout::Horizontal;
         new_tab_action->setText(is_horizontal ? "New Tab to the &Right" : "New Tab &Below");
         close_following_tabs_action->setText(is_horizontal ? "Close Tabs to the R&ight" : "Close Tabs B&elow");
+
+        for (auto* menu : { panels_menu, groups_menu })
+            menu->menuAction()->setVisible(!is_horizontal && !is_pinned());
+        fill_panels_menu(*panels_menu, *m_window->tab_widget().tab_bar(), *this);
+        fill_groups_menu(*groups_menu, *m_window->tab_widget().tab_bar(), *this);
 
         // A tab that hasn't loaded has no page to reload or mute yet.
         reload_tab_action->setEnabled(is_loaded());

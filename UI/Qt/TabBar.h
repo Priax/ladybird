@@ -25,6 +25,7 @@
 #include <UI/Qt/PageHost.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TabOutline.h>
 #include <UI/Qt/WindowToolbar.h>
 
 #include <QHash>
@@ -66,6 +67,8 @@ class LadybirdButton;
 
 class TabBarButton;
 class TabCaptureIndicator;
+class TabPanelFooter;
+class TabPanelStrip;
 class ExtensionSidePanel;
 class TabWidget;
 class WindowControlsReveal;
@@ -128,6 +131,31 @@ public:
 
     bool has_tab_at(QPoint const& position) const { return tab_index_at(position) >= 0; }
 
+    static TabOutline::Key outline_key(Tab const* tab) { return reinterpret_cast<TabOutline::Key>(tab); }
+    TabOutline& outline() { return m_outline; }
+    TabOutline const& outline() const { return m_outline; }
+    // The unpinned tabs, in the order of the strip.
+    TabOutline::Order outline_order() const;
+    // Moves the branch of a tab to the end of a panel.
+    void move_to_panel(TabOutline::Key, int panel);
+    // Returns the index to insert a reopened tab at. The next tab inserted takes the place.
+    int prepare_to_put_back(TabOutline::Place, int wanted_index);
+    // Lays the rows out again, after a change to the outline.
+    void outline_changed();
+    // The index past the tab and its descendants.
+    int index_after_branch(Tab const&) const;
+    void create_group_with(TabOutline::Key, QString const& name, QColor);
+    // Moves the tab and its descendants to the end of a group, or out of its group if it is 0.
+    void move_to_group(TabOutline::Key, int group);
+    void close_group(int);
+    // Whether the strip shows two tabs together. Commands that close several tabs leave out those of other panels.
+    bool are_in_same_panel(Tab const&, Tab const&) const;
+    // The tab to select as the current one closes, so that the selection stays in its panel, or -1 for any.
+    int tab_to_select_after_closing(int index) const;
+    // The tabs that keyboard shortcuts step through: those that the strip shows.
+    QList<int> shown_tabs() const;
+    void set_opener_of_inserted_tab(Tab const* opener) { m_opener_of_inserted_tab = opener; }
+
     int drop_index_at(QPoint const&) const;
     void update_drop_preview(QPoint const&);
     void hide_drop_preview();
@@ -135,6 +163,7 @@ public:
 signals:
     // The active tab changed, even if the index stayed the same.
     void selection_changed();
+    void outline_updated();
 
 private:
     virtual QSize sizeHint() const override;
@@ -171,6 +200,7 @@ private:
     };
     struct DropPreview {
         Vector<TabShift> tab_shifts;
+        QList<qreal> row_shifts;
         qreal strip_growth { 0 };
         qreal pinned_region_growth { 0 };
     };
@@ -190,6 +220,7 @@ private:
     qreal selection_of(int index) const;
     bool is_growing_horizontal_tab(int index, QRect const& tab_rect) const;
     QRectF horizontal_tab_contents_rect(int index, QRect const& tab_rect) const;
+    QRect drag_source_rect(int index) const;
     QRect tab_drag_card_rect(int index) const;
     qreal tab_drag_card_radius() const;
     QPixmap render_tab_drag_pixmap(int index);
@@ -228,13 +259,46 @@ private:
     PinnedRegion pinned_region() const;
     PinnedRegion pinned_region_for(int pinned_count) const;
     QRect vertical_tab_rect(int index, PinnedRegion const&) const;
+    void update_outline_rows();
+    int outline_row_of(int index) const;
+    int outline_row_at(QPoint const&) const;
+    QRect outline_row_rect(int row, PinnedRegion const&) const;
+    int outline_indent(int level) const;
+    QRect outline_fold_rect(int row, PinnedRegion const&) const;
+    bool toggle_fold_at(QPoint const&);
+    void toggle_group(int group);
+    void start_group_drag();
+    int outline_row_of_group(int group) const;
+    void move_group_to_panel(int group, int panel);
+    void move_tabs_before(QList<TabOutline::Key> const&, TabOutline::Key before);
+
+    // Where a dragged branch lands: its place among the other rows, and what it joins there.
+    struct OutlineDrop {
+        int slot { 0 };
+        int level { 0 };
+        TabOutline::Key before { 0 };
+        TabOutline::Key parent { 0 };
+        int group { 0 };
+    };
+    bool drags_along_outline() const;
+    QList<TabOutline::Key> dragged_branch() const;
+    // The rows of the panel without those being dragged.
+    QList<TabOutline::Row> resting_rows() const;
+    bool is_dragged_row(TabOutline::Row const&, QList<TabOutline::Key> const& branch, TabOutline::Order const&) const;
+    int outline_slot_at(QPoint const&) const;
+    Optional<OutlineDrop> outline_drop_at(QPoint const&) const;
+    DropPreview outline_preview_for_slot(int slot) const;
+    qreal current_row_shift(int row) const;
+    void drop_branch(OutlineDrop const&);
+    int panel_button_at(QPoint const&) const;
+    void paint_outline(QPainter&, PinnedRegion const&, QRect const& clip, QColor const& text_color);
     bool pinned_tabs_are_tiles() const;
     int vertical_bar_width() const;
     int vertical_tabs_left() const;
 
     QRect visual_tab_rect(int index) const;
     int tab_index_at(QPoint const&) const;
-    QSize vertical_size_hint(int tab_count) const;
+    QSize vertical_size_hint() const;
     bool vertical_tabs_are_on_right() const;
 
     int max_scroll_offset() const;
@@ -258,6 +322,16 @@ private:
     int horizontal_tab_min_width_from_preset(int available_width) const;
 
     QPointer<TabWidget> m_tab_widget;
+
+    TabOutline m_outline;
+    // What vertical tabs show below the pinned ones: the tabs of the active panel that no fold hides, and the headers
+    // of their groups.
+    QList<TabOutline::Row> m_outline_rows;
+    QHash<TabOutline::Key, int> m_outline_row_by_tab;
+    Tab const* m_opener_of_inserted_tab { nullptr };
+    QPointer<Tab> m_revealed_tab;
+    Optional<TabOutline::Place> m_place_of_inserted_tab;
+    bool m_outline_is_moving_tabs { false };
 
     TabLayout m_tab_layout { TabLayout::Horizontal };
     WebView::HorizontalTabMinWidthPreset m_horizontal_tab_min_width_preset { WebView::HorizontalTabMinWidthPreset::Small };
@@ -315,6 +389,9 @@ private:
     QFont m_tab_title_texts_font;
     int m_tab_title_texts_dpi { 0 };
     QPointer<Tab> m_pressed_tab;
+    int m_pressed_group { 0 };
+    // NB: While a whole group is dragged, its first tab stands in as the dragged tab.
+    int m_dragged_group { 0 };
     QPoint m_position_in_selected_tab_while_dragging;
     QPoint m_drag_start_position;
     // NB: A tab is dragged within its strip without a drag and drop session. It is drawn as a card that slides along the
@@ -337,12 +414,13 @@ public:
     LadybirdButton& ladybird_button() const { return *m_ladybird_button; }
 
     TabBar* tab_bar() const { return m_tab_bar; }
+    TabPanelStrip* panel_strip() const { return m_panel_strip; }
 
     // Whether a tab dragged to a position, in the given widget, lands in the tab strip rather than leaving it.
     bool tab_drop_area_contains(QWidget const&, QPoint position) const;
 
     void add_tab(Tab* widget, QString const& label);
-    void insert_tab(int index, Tab* widget, QString const& label);
+    void insert_tab(int index, Tab* widget, QString const& label, Tab const* opener = nullptr);
     void prepare_hidden_tab_for(Tab&, URL::URL const& destination);
     ScopeGuard<Function<void()>> defer_tab_updates();
     bool tab_updates_deferred() const { return m_tab_updates_deferred; }
@@ -502,6 +580,8 @@ private:
     void accept_tab_drop(QDropEvent*, int index);
 
     TabBar* m_tab_bar { nullptr };
+    TabPanelStrip* m_panel_strip { nullptr };
+    TabPanelFooter* m_panel_footer { nullptr };
     QSize page_size_without_new_tab_bookmarks() const;
     void size_hidden_page_of(Tab&, URL::URL const& destination);
     QSize m_page_size_before_fullscreen;

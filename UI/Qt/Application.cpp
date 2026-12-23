@@ -89,6 +89,8 @@
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/RemoteView.h>
+#include <UI/Qt/TabPanels.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/VersionPage.h>
 #include <UI/Qt/WebContentView.h>
@@ -1541,6 +1543,7 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
     auto session_store = [&]() -> ErrorOr<NonnullOwnPtr<SessionStore>> {
         if (!persists_sessions)
             return SessionStore::create();
+        TabPanelsFile::set_directory(qstring_from_ak_string(data_directory));
 
         // Fall back without modifying the existing Sessions database.
         auto session_database = TRY(Database::Database::create(data_directory, "Sessions"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
@@ -1998,6 +2001,7 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         next_insertion_index = static_cast<int>(clamp(*unit.source_tab_index, 0, static_cast<i64>(window->tab_count())));
 
     QPointer<Tab> tab_to_activate;
+    QList<Tab*> reopened_tabs;
     i64 restored_tab_index = 0;
     for (auto& closed_tab : unit.tabs) {
         auto location = next_insertion_index.has_value() ? BrowserWindow::TabLocation::at_index(*next_insertion_index) : BrowserWindow::TabLocation::end();
@@ -2009,6 +2013,7 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         if (next_insertion_index.has_value())
             ++*next_insertion_index;
 
+        reopened_tabs.append(&tab);
         if (restored_tab_index == unit.active_tab_index)
             tab_to_activate = &tab;
 
@@ -2024,6 +2029,9 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         }
         ++restored_tab_index;
     }
+
+    if (unit.was_window)
+        window->adopt_outline(unit.id, reopened_tabs);
 
     // Pinning a reopened tab can move it, so its index is resolved only now.
     if (tab_to_activate) {
@@ -2756,10 +2764,23 @@ BrowserWindow* Application::window_for_new_tab(Optional<u64> source_view_id, Web
     return nullptr;
 }
 
+static Tab* tab_for_view_id(BrowserWindow& window, Optional<u64> view_id)
+{
+    auto* view = view_id.has_value() ? RemoteView::find(*view_id) : nullptr;
+    return view ? window.tab_for_view(*view) : nullptr;
+}
+
+static BrowserWindow::TabLocation location_for_linked_tab(BrowserWindow& window, Optional<u64> source_view_id)
+{
+    if (auto* tab = tab_for_view_id(window, source_view_id); tab && !tab->is_pinned())
+        return BrowserWindow::TabLocation::child_of(*tab);
+    return BrowserWindow::TabLocation::after_current_tab();
+}
+
 void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate is_private, Web::HTML::ActivateTab activate_tab)
 {
     if (auto* window = window_for_new_tab(source_view_id, is_private))
-        window->create_new_tab(activate_tab, view_id);
+        window->create_new_tab(activate_tab, view_id, tab_for_view_id(*window, source_view_id));
     else
         new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, view_id);
 }
@@ -2772,7 +2793,7 @@ void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTa
         return;
     }
 
-    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    window->new_tab_from_url(url, activate_tab, location_for_linked_tab(*window, source_view_id));
 }
 
 void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
@@ -2818,11 +2839,11 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     //     document, and a session restore or a duplicated tab could not repeat a POST.
     auto can_wait_to_load = navigation.url.scheme().is_one_of("http"sv, "https"sv) && navigation.document_resource.has<Empty>();
     if (activate_tab == Web::HTML::ActivateTab::No && can_wait_to_load) {
-        background_tab_loader().enqueue(window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab()));
+        background_tab_loader().enqueue(window->create_deferred_tab(move(navigation), location_for_linked_tab(*window, source_view_id)));
         return;
     }
 
-    auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    auto& tab = window->create_new_tab(activate_tab, location_for_linked_tab(*window, source_view_id));
     window->tab_widget().prepare_hidden_tab_for(tab, navigation.url);
     tab.view().load(move(navigation));
 }

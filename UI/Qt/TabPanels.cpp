@@ -1,0 +1,635 @@
+#include <LibURL/Parser.h>
+#include <LibURL/URL.h>
+#include <UI/Qt/Application.h>
+#include <UI/Qt/Bookmarks.h>
+#include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/Menu.h>
+#include <UI/Qt/SessionStore.h>
+#include <UI/Qt/StringUtils.h>
+#include <UI/Qt/Tab.h>
+#include <UI/Qt/TabBar.h>
+#include <UI/Qt/TabPanels.h>
+#include <UI/Qt/Theme.h>
+
+#include <QContextMenuEvent>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QHBoxLayout>
+#include <QHelpEvent>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QSaveFile>
+#include <QToolButton>
+#include <QToolTip>
+#include <QWheelEvent>
+
+namespace Ladybird {
+
+static constexpr int PANEL_CELL_SIZE = 30;
+static constexpr int PANEL_STRIP_BOTTOM_MARGIN = 6;
+// Lines the active panel up with the favicons of the collapsed sidebar.
+static constexpr int COLLAPSED_CELL_LEFT = 5;
+static constexpr int FOOTER_BUTTON_SIZE = 28;
+static constexpr int FOOTER_MARGIN = 4;
+// Centers the button that stays in the collapsed sidebar under the favicons, which sit left of the middle.
+static constexpr int FOOTER_COLLAPSED_RIGHT_MARGIN = 10;
+static constexpr int FOOTER_CLOSED_LIMIT = 15;
+
+struct NamedColor {
+    char const* name;
+    QRgb color;
+};
+static constexpr NamedColor OUTLINE_COLORS[] = {
+    { "Blue", 0xff4a90e2 },
+    { "Turquoise", 0xff1fb5a8 },
+    { "Green", 0xff4caf50 },
+    { "Yellow", 0xffe0b000 },
+    { "Orange", 0xffef7f1a },
+    { "Red", 0xffe0483e },
+    { "Pink", 0xffe667af },
+    { "Purple", 0xff9b59d0 },
+};
+
+static QIcon color_swatch(QColor const& color)
+{
+    QPixmap pixmap(32, 32);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawEllipse(4, 4, 24, 24);
+    return pixmap;
+}
+
+static void add_color_menu(QMenu& menu, QColor const& current, bool allows_none, std::function<void(QColor)> on_choice)
+{
+    auto* colors = menu.addMenu("&Color");
+    auto add = [&](QString const& name, QColor color) {
+        auto* action = colors->addAction(name);
+        if (color.isValid())
+            action->setIcon(color_swatch(color));
+        action->setCheckable(true);
+        action->setChecked(color == current);
+        QObject::connect(action, &QAction::triggered, colors, [on_choice, color] { on_choice(color); });
+    };
+    if (allows_none)
+        add("None", {});
+    for (auto const& entry : OUTLINE_COLORS)
+        add(entry.name, QColor::fromRgb(entry.color));
+}
+
+static QString ask_for_text(QWidget& parent, QString const& title, QString const& label, QString const& text)
+{
+    bool accepted = false;
+    auto answer = QInputDialog::getText(parent.window(), title, label, QLineEdit::Normal, text, &accepted);
+    return accepted ? answer.trimmed() : QString {};
+}
+
+static QColor next_group_color(TabOutline const& outline)
+{
+    auto used = outline.groups_in_panel(outline.active_panel()).size();
+    return QColor::fromRgb(OUTLINE_COLORS[static_cast<size_t>(used) % std::size(OUTLINE_COLORS)].color);
+}
+
+TabPanelStrip::TabPanelStrip(TabBar& tab_bar, QWidget* parent)
+    : QWidget(parent)
+    , m_tab_bar(tab_bar)
+{
+    setMouseTracking(true);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    update_height();
+    connect(&tab_bar, &TabBar::outline_updated, this, [this] {
+        update_height();
+        update();
+    });
+}
+
+void TabPanelStrip::set_expanded(bool expanded)
+{
+    if (m_expanded == expanded)
+        return;
+    m_expanded = expanded;
+    update();
+}
+
+void TabPanelStrip::set_layout_width(int width)
+{
+    if (m_layout_width == width)
+        return;
+    m_layout_width = width;
+    update_height();
+    update();
+}
+
+int TabPanelStrip::columns() const
+{
+    return std::max(1, m_layout_width / PANEL_CELL_SIZE);
+}
+
+void TabPanelStrip::update_height()
+{
+    // NB: The last cell adds a panel.
+    auto cells = static_cast<int>(m_tab_bar.outline().panels().size()) + 1;
+    auto rows = (cells + columns() - 1) / columns();
+    setFixedHeight((rows * PANEL_CELL_SIZE) + PANEL_STRIP_BOTTOM_MARGIN);
+}
+
+QRect TabPanelStrip::cell_rect(int cell) const
+{
+    if (!m_expanded)
+        return { COLLAPSED_CELL_LEFT, 0, PANEL_CELL_SIZE, PANEL_CELL_SIZE };
+    auto per_row = columns();
+    return { (cell % per_row) * PANEL_CELL_SIZE, (cell / per_row) * PANEL_CELL_SIZE, PANEL_CELL_SIZE, PANEL_CELL_SIZE };
+}
+
+int TabPanelStrip::cell_at(QPoint position) const
+{
+    auto const& panels = m_tab_bar.outline().panels();
+    if (!m_expanded) {
+        if (!cell_rect(0).contains(position))
+            return -1;
+        for (int cell = 0; cell < panels.size(); ++cell) {
+            if (panels[cell].id == m_tab_bar.outline().active_panel())
+                return cell;
+        }
+        return -1;
+    }
+    for (int cell = 0; cell <= panels.size(); ++cell) {
+        if (cell_rect(cell).contains(position))
+            return cell;
+    }
+    return -1;
+}
+
+int TabPanelStrip::panel_at(QPoint position) const
+{
+    auto cell = cell_at(position);
+    auto const& panels = m_tab_bar.outline().panels();
+    return cell >= 0 && cell < panels.size() ? panels[cell].id : 0;
+}
+
+void TabPanelStrip::set_drop_panel(int panel)
+{
+    if (m_drop_panel == panel)
+        return;
+    m_drop_panel = panel;
+    update();
+}
+
+void TabPanelStrip::activate(int panel)
+{
+    m_tab_bar.outline().set_active_panel(panel);
+    m_tab_bar.outline_changed();
+}
+
+void TabPanelStrip::add_panel()
+{
+    auto name = ask_for_text(*this, "New Panel", "Name:", {});
+    if (name.isEmpty())
+        return;
+    activate(m_tab_bar.outline().add_panel(name));
+}
+
+bool TabPanelStrip::event(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        auto* help = static_cast<QHelpEvent*>(event);
+        auto const& outline = m_tab_bar.outline();
+        auto cell = cell_at(help->pos());
+        if (auto const* panel = outline.panel(panel_at(help->pos())))
+            QToolTip::showText(help->globalPos(), QStringLiteral("%1 (%2)").arg(panel->name).arg(outline.tab_count(panel->id, m_tab_bar.outline_order())), this, cell_rect(cell));
+        else if (cell >= 0)
+            QToolTip::showText(help->globalPos(), "New Panel", this, cell_rect(cell));
+        else
+            QToolTip::hideText();
+        return true;
+    }
+    return QWidget::event(event);
+}
+
+void TabPanelStrip::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto const& outline = m_tab_bar.outline();
+    auto const& panels = outline.panels();
+    auto text_color = Theme::chrome(*this).text;
+    auto font = ChromeStyle::chrome_title_font();
+    font.setBold(true);
+    font.setPixelSize(15);
+    painter.setFont(font);
+
+    auto fill_cell = [&](QRect const& cell, qreal alpha) {
+        auto fill = text_color;
+        fill.setAlphaF(alpha);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(QRectF(cell).adjusted(1, 1, -1, -1), 6, 6);
+    };
+
+    for (int cell = 0; cell < panels.size(); ++cell) {
+        auto const& panel = panels[cell];
+        auto is_active = panel.id == outline.active_panel();
+        if (!m_expanded && !is_active)
+            continue;
+        auto rect = cell_rect(cell);
+        if (panel.id == m_drop_panel)
+            fill_cell(rect, 0.30);
+        else if (is_active)
+            fill_cell(rect, 0.14);
+        else if (cell == m_hovered_cell)
+            fill_cell(rect, 0.07);
+
+        painter.setPen(panel.color.isValid() ? panel.color : text_color);
+        painter.setOpacity(is_active || cell == m_hovered_cell ? 1.0 : 0.65);
+        painter.drawText(rect, Qt::AlignCenter, panel.icon.isEmpty() ? panel.name.left(1).toUpper() : panel.icon);
+        painter.setOpacity(1.0);
+        if (is_active) {
+            auto line = panel.color.isValid() ? panel.color : Theme::accent();
+            painter.fillRect(QRect(rect.left() + 8, rect.bottom() - 2, rect.width() - 16, 2), line);
+        }
+    }
+
+    if (!m_expanded)
+        return;
+    auto rect = cell_rect(static_cast<int>(panels.size()));
+    if (m_hovered_cell == panels.size())
+        fill_cell(rect, 0.07);
+    painter.setPen(QPen(Theme::chrome(*this).muted, 1.5, Qt::SolidLine, Qt::RoundCap));
+    auto center = QRectF(rect).center();
+    painter.drawLine(center - QPointF(5, 0), center + QPointF(5, 0));
+    painter.drawLine(center - QPointF(0, 5), center + QPointF(0, 5));
+}
+
+void TabPanelStrip::mousePressEvent(QMouseEvent* event)
+{
+    auto cell = cell_at(event->pos());
+    if (cell < 0) {
+        event->ignore();
+        return;
+    }
+    if (event->button() != Qt::LeftButton)
+        return;
+    if (auto panel = panel_at(event->pos()))
+        activate(panel);
+    else
+        add_panel();
+}
+
+void TabPanelStrip::mouseMoveEvent(QMouseEvent* event)
+{
+    if (auto cell = cell_at(event->pos()); cell != m_hovered_cell) {
+        m_hovered_cell = cell;
+        update();
+    }
+}
+
+void TabPanelStrip::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    // NB: The empty part of the sidebar takes a double click as one on the title bar.
+    if (cell_at(event->pos()) < 0)
+        event->ignore();
+}
+
+void TabPanelStrip::leaveEvent(QEvent*)
+{
+    m_hovered_cell = -1;
+    update();
+}
+
+void TabPanelStrip::wheelEvent(QWheelEvent* event)
+{
+    event->accept();
+    m_wheel_delta += event->angleDelta().y();
+    if (std::abs(m_wheel_delta) < 120)
+        return;
+    auto step = m_wheel_delta > 0 ? -1 : 1;
+    m_wheel_delta = 0;
+
+    auto const& outline = m_tab_bar.outline();
+    auto const& panels = outline.panels();
+    for (int i = 0; i < panels.size(); ++i) {
+        if (panels[i].id != outline.active_panel())
+            continue;
+        if (auto next = i + step; next >= 0 && next < panels.size())
+            activate(panels[next].id);
+        return;
+    }
+}
+
+void TabPanelStrip::contextMenuEvent(QContextMenuEvent* event)
+{
+    auto id = panel_at(event->pos());
+    auto& outline = m_tab_bar.outline();
+    auto const* found = outline.panel(id);
+    if (!found)
+        return;
+    auto panel = *found;
+
+    auto apply = [this](TabOutline::Panel const& changed) {
+        m_tab_bar.outline().update_panel(changed);
+        m_tab_bar.outline_changed();
+    };
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    connect(menu->addAction("&Rename…"), &QAction::triggered, this, [this, panel, apply]() mutable {
+        if (auto name = ask_for_text(*this, "Rename Panel", "Name:", panel.name); !name.isEmpty()) {
+            panel.name = name;
+            apply(panel);
+        }
+    });
+    connect(menu->addAction("&Icon…"), &QAction::triggered, this, [this, panel, apply]() mutable {
+        bool accepted = false;
+        auto icon = QInputDialog::getText(window(), "Panel Icon", "An emoji or a few letters. Leave it empty for the initial:", QLineEdit::Normal, panel.icon, &accepted);
+        if (accepted) {
+            panel.icon = icon.trimmed().left(8);
+            apply(panel);
+        }
+    });
+    add_color_menu(*menu, panel.color, true, [panel, apply](QColor color) mutable {
+        panel.color = color;
+        apply(panel);
+    });
+    menu->addSeparator();
+
+    int index = 0;
+    while (outline.panels()[index].id != id)
+        ++index;
+    auto add_move = [&](QString const& text, int destination) {
+        auto* action = menu->addAction(text);
+        action->setEnabled(destination >= 0 && destination < outline.panels().size());
+        connect(action, &QAction::triggered, this, [this, id, destination] {
+            m_tab_bar.outline().move_panel(id, destination);
+            m_tab_bar.outline_changed();
+        });
+    };
+    add_move("Move &Left", index - 1);
+    add_move("Move Ri&ght", index + 1);
+    menu->addSeparator();
+    auto* remove = menu->addAction("&Delete Panel, Keep Its Tabs");
+    remove->setEnabled(outline.panels().size() > 1);
+    connect(remove, &QAction::triggered, this, [this, id] {
+        m_tab_bar.outline().remove_panel(id);
+        m_tab_bar.outline_changed();
+    });
+    execute_context_menu(*menu, event->globalPos());
+}
+
+TabPanelFooter::TabPanelFooter(QWidget* parent)
+    : QWidget(parent)
+{
+    auto* layout = new QHBoxLayout(this);
+    layout->setContentsMargins(FOOTER_MARGIN, FOOTER_MARGIN, FOOTER_MARGIN, 0);
+    layout->setSpacing(4);
+    auto add_button = [&](QString const& name) {
+        auto* button = new QToolButton(this);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setFixedSize(FOOTER_BUTTON_SIZE, FOOTER_BUTTON_SIZE);
+        button->setIconSize({ 16, 16 });
+        button->setToolTip(name);
+        button->setAccessibleName(name);
+        layout->addWidget(button);
+        return button;
+    };
+    layout->addStretch(1);
+    m_closed_button = add_button("Recently Closed Tabs");
+    m_bookmarks_button = add_button("Bookmarks");
+    m_history_button = add_button("History");
+    layout->addStretch(1);
+
+    m_closed_menu = new QMenu(m_closed_button);
+    m_bookmarks_menu = &Application::bookmarks().create_menu(*m_bookmarks_button);
+    connect(m_closed_button, &QToolButton::clicked, this, &TabPanelFooter::show_recently_closed);
+    connect(m_bookmarks_button, &QToolButton::clicked, this, [this] {
+        m_bookmarks_menu->popup(m_bookmarks_button->mapToGlobal(QPoint(0, -m_bookmarks_menu->sizeHint().height() - 4)));
+    });
+    connect(m_history_button, &QToolButton::clicked, this, [this] {
+        auto url = URL::Parser::basic_parse("about:history"sv).release_value();
+        auto* browser_window = qobject_cast<BrowserWindow*>(window());
+        if (browser_window && !browser_window->activate_tab_with_url(url, URL::ExcludeFragment::Yes))
+            browser_window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    });
+    recreate_icons();
+}
+
+void TabPanelFooter::set_expanded(bool expanded)
+{
+    m_bookmarks_button->setVisible(expanded);
+    m_history_button->setVisible(expanded);
+    layout()->setContentsMargins(FOOTER_MARGIN, FOOTER_MARGIN, expanded ? FOOTER_MARGIN : FOOTER_COLLAPSED_RIGHT_MARGIN, 0);
+}
+
+bool TabPanelFooter::has_open_menu() const
+{
+    return m_closed_menu->isVisible() || m_bookmarks_menu->isVisible();
+}
+
+void TabPanelFooter::recreate_icons()
+{
+    auto color = Theme::chrome(*this).text;
+    auto draw = [&](auto const& paint) {
+        auto ratio = devicePixelRatioF();
+        QPixmap pixmap(QSize(16, 16) * ratio);
+        pixmap.setDevicePixelRatio(ratio);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        paint(painter);
+        return QIcon(pixmap);
+    };
+    m_closed_button->setIcon(draw([](QPainter& painter) {
+        painter.drawLine(QPointF(2.5, 4.5), QPointF(13.5, 4.5));
+        painter.drawPolyline(QPolygonF { { 6, 4 }, { 6, 2.5 }, { 10, 2.5 }, { 10, 4 } });
+        painter.drawPolyline(QPolygonF { { 4, 4.5 }, { 4.6, 13.5 }, { 11.4, 13.5 }, { 12, 4.5 } });
+        painter.drawLine(QPointF(6.7, 7), QPointF(6.9, 11));
+        painter.drawLine(QPointF(9.3, 7), QPointF(9.1, 11));
+    }));
+    m_bookmarks_button->setIcon(draw([](QPainter& painter) {
+        painter.drawPolygon(QPolygonF { { 4, 2.5 }, { 12, 2.5 }, { 12, 13.5 }, { 8, 10.5 }, { 4, 13.5 } });
+    }));
+    m_history_button->setIcon(draw([](QPainter& painter) {
+        painter.drawEllipse(QPointF(8, 8), 5.7, 5.7);
+        painter.drawPolyline(QPolygonF { { 8, 4.8 }, { 8, 8 }, { 10.3, 9.4 } });
+    }));
+}
+
+void TabPanelFooter::show_recently_closed()
+{
+    m_closed_menu->clear();
+    auto* browser_window = qobject_cast<BrowserWindow*>(window());
+    if (!browser_window)
+        return;
+    for (auto const& unit : browser_window->session().recently_closed_units(FOOTER_CLOSED_LIMIT)) {
+        auto entry = browser_window->history_entry_for_url(unit.active_url);
+        auto title = entry.has_value() && entry->title.has_value() ? qstring_from_ak_string(*entry->title) : qstring_from_ak_string(unit.active_url.serialize());
+        if (unit.tab_count > 1)
+            title = QStringLiteral("%1 (+%2)").arg(title).arg(unit.tab_count - 1);
+        auto text = fontMetrics().elidedText(title, Qt::ElideRight, 360).replace('&', "&&");
+        auto* action = m_closed_menu->addAction(browser_window->favicon_for_unloaded_tab(unit.active_url, entry), text);
+        connect(action, &QAction::triggered, browser_window, [browser_window, id = unit.id] {
+            Application::the().reopen_recently_closed_tab(browser_window, id);
+        });
+    }
+    if (m_closed_menu->isEmpty())
+        m_closed_menu->addAction("No Recently Closed Tabs")->setEnabled(false);
+    m_closed_menu->popup(m_closed_button->mapToGlobal(QPoint(0, -m_closed_menu->sizeHint().height() - 4)));
+}
+
+static constexpr int MAX_SAVED_WINDOWS = 30;
+// As many as the session store keeps for reopening.
+static constexpr int MAX_SAVED_CLOSED_TABS = 25;
+static QString s_panels_path;
+static QJsonObject s_closed_tabs;
+
+static void remove_oldest_beyond(QJsonObject& saved, int limit)
+{
+    while (saved.size() > limit) {
+        auto oldest = saved.begin();
+        for (auto it = saved.begin(); it != saved.end(); ++it) {
+            if (it.value().toObject()["savedAt"].toDouble() < oldest.value().toObject()["savedAt"].toDouble())
+                oldest = it;
+        }
+        saved.erase(oldest);
+    }
+}
+
+static QJsonObject read_panels_file()
+{
+    QFile file(s_panels_path);
+    if (s_panels_path.isEmpty() || !file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+void TabPanelsFile::set_directory(QString const& directory)
+{
+    s_panels_path = QDir(directory).filePath("TabPanels.json");
+    s_closed_tabs = read_panels_file()["closedTabs"].toObject();
+}
+
+QJsonObject TabPanelsFile::load(qint64 window_id)
+{
+    auto const file = read_panels_file();
+    auto const window = file["windows"].toObject()[QString::number(window_id)].toObject();
+    if (!window.isEmpty())
+        return window;
+    return { { "panels", file["panels"] }, { "active", file["active"] } };
+}
+
+void TabPanelsFile::save(qint64 window_id, QJsonObject outline)
+{
+    if (s_panels_path.isEmpty())
+        return;
+
+    auto windows = read_panels_file()["windows"].toObject();
+    auto panels = outline["panels"];
+    auto active = outline["active"];
+    outline["savedAt"] = QDateTime::currentMSecsSinceEpoch();
+    windows[QString::number(window_id)] = outline;
+    remove_oldest_beyond(windows, MAX_SAVED_WINDOWS);
+
+    QSaveFile file(s_panels_path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        qWarning("Unable to save the tab panels: %s", qPrintable(file.errorString()));
+        return;
+    }
+    file.write(QJsonDocument(QJsonObject { { "windows", windows }, { "closedTabs", s_closed_tabs }, { "panels", panels }, { "active", active } }).toJson(QJsonDocument::Compact));
+    if (!file.commit())
+        qWarning("Unable to save the tab panels: %s", qPrintable(file.errorString()));
+}
+
+void TabPanelsFile::tab_closed(qint64 tab_id, QJsonObject place)
+{
+    place["savedAt"] = QDateTime::currentMSecsSinceEpoch();
+    s_closed_tabs[QString::number(tab_id)] = place;
+    remove_oldest_beyond(s_closed_tabs, MAX_SAVED_CLOSED_TABS);
+}
+
+QJsonObject TabPanelsFile::take_closed_tab(qint64 tab_id)
+{
+    return s_closed_tabs.take(QString::number(tab_id)).toObject();
+}
+
+void fill_panels_menu(QMenu& menu, TabBar& tab_bar, Tab& tab)
+{
+    auto& outline = tab_bar.outline();
+    auto key = TabBar::outline_key(&tab);
+
+    menu.clear();
+    for (auto const& panel : outline.panels()) {
+        auto name = panel.icon.isEmpty() ? panel.name : QStringLiteral("%1 %2").arg(panel.icon, panel.name);
+        auto* action = menu.addAction(name.replace('&', "&&"));
+        action->setEnabled(panel.id != outline.panel_of(key));
+        QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, key, id = panel.id] {
+            tab_bar.move_to_panel(key, id);
+        });
+    }
+    menu.addSeparator();
+    QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, key] {
+        if (auto name = ask_for_text(tab_bar, "New Panel", "Name:", {}); !name.isEmpty())
+            tab_bar.move_to_panel(key, tab_bar.outline().add_panel(name));
+    });
+}
+
+void fill_groups_menu(QMenu& menu, TabBar& tab_bar, Tab& tab)
+{
+    auto& outline = tab_bar.outline();
+    auto key = TabBar::outline_key(&tab);
+
+    menu.clear();
+    auto current_group = outline.group_of(key);
+    QObject::connect(menu.addAction("&New Group…"), &QAction::triggered, &tab_bar, [&tab_bar, key] {
+        if (auto name = ask_for_text(tab_bar, "New Group", "Name:", {}); !name.isEmpty())
+            tab_bar.create_group_with(key, name, next_group_color(tab_bar.outline()));
+    });
+    auto* leave = menu.addAction("&Remove from Group");
+    leave->setEnabled(current_group != 0);
+    QObject::connect(leave, &QAction::triggered, &tab_bar, [&tab_bar, key] { tab_bar.move_to_group(key, 0); });
+    menu.addSeparator();
+    for (auto const& group : outline.groups_in_panel(outline.panel_of(key))) {
+        auto* action = menu.addAction(color_swatch(group.color), QString(group.name).replace('&', "&&"));
+        action->setEnabled(group.id != current_group);
+        QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, key, id = group.id] { tab_bar.move_to_group(key, id); });
+    }
+}
+
+void show_group_menu(TabBar& tab_bar, int id, QPoint global_position)
+{
+    auto const* found = tab_bar.outline().group(id);
+    if (!found)
+        return;
+    auto group = *found;
+
+    auto* menu = new QMenu(&tab_bar);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    QObject::connect(menu->addAction("&Rename…"), &QAction::triggered, &tab_bar, [&tab_bar, group]() mutable {
+        if (auto name = ask_for_text(tab_bar, "Rename Group", "Name:", group.name); !name.isEmpty()) {
+            group.name = name;
+            tab_bar.outline().update_group(group);
+            tab_bar.outline_changed();
+        }
+    });
+    add_color_menu(*menu, group.color, false, [&tab_bar, group](QColor color) mutable {
+        group.color = color;
+        tab_bar.outline().update_group(group);
+        tab_bar.outline_changed();
+    });
+    menu->addSeparator();
+    QObject::connect(menu->addAction("&Ungroup"), &QAction::triggered, &tab_bar, [&tab_bar, id] {
+        tab_bar.outline().remove_group(id);
+        tab_bar.outline_changed();
+    });
+    QObject::connect(menu->addAction("&Close Tabs in Group"), &QAction::triggered, &tab_bar, [&tab_bar, id] { tab_bar.close_group(id); });
+    execute_context_menu(*menu, global_position);
+}
+
+}
