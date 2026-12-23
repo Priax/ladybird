@@ -32,7 +32,8 @@ inline constexpr NamedColor OUTLINE_COLORS[] = {
     { "Purple", 0xff9b59d0 },
 };
 
-// The row of panel buttons above vertical tabs. While the sidebar is collapsed, it only shows the active panel.
+// The row of panel buttons above vertical tabs. A menu lists the panels that don't fit. While the sidebar is collapsed,
+// the strip only shows the active panel.
 class TabPanelStrip final
     : public QWidget
     , public PaintedItems {
@@ -48,6 +49,10 @@ public:
     Optional<ToolTipContent> tooltip_at(QPoint) const;
     // Returns the panel whose button is at the position, or 0.
     int panel_at(QPoint) const;
+    // Returns whether the button of the menu that lists the other panels is at the position.
+    bool is_more_button_at(QPoint) const;
+    // Shows all of the panels, on as many rows as they take, for a drag to reach them.
+    void set_shows_all_panels(bool);
     // Highlights the panel that a dragged tab would move to.
     void set_drop_panel(int);
     // Ask for the name and the icon of a new panel, or for others for a panel.
@@ -70,7 +75,8 @@ private:
     virtual bool focusNextPrevChild(bool next) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
 
-    // An item is either the button of a panel, whose ID is the panel's, or the button that adds one.
+    // An item is either the button of a panel, whose ID is the panel's, or the button after them, which adds a panel or
+    // opens the menu of those that don't fit.
     virtual QString painted_items_name() const override;
     virtual QList<PaintedItems::Id> painted_items() const override;
     virtual std::optional<PaintedItems::Item> painted_item(PaintedItems::Id) const override;
@@ -84,16 +90,21 @@ private:
     void end_panel_drag();
 
     int columns() const;
+    bool overflows() const;
+    // The items that the strip has room for, in order.
+    QList<PaintedItems::Id> cells() const;
     void update_height();
+    void report_items();
+    void show_more_panels_menu();
     QRect cell_rect(int cell) const;
     int cell_at(QPoint) const;
     void activate(int panel);
-    QList<PaintedItems::Id> shown_items() const;
     void focus_item(PaintedItems::Id);
     bool press_key_on_item(QKeyEvent const&);
 
     TabBar& m_tab_bar;
     bool m_expanded { true };
+    bool m_shows_all_panels { false };
     int m_layout_width { 0 };
     int m_hovered_cell { -1 };
     int m_drop_panel { 0 };

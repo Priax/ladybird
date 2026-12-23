@@ -359,6 +359,7 @@ private:
     qreal current_row_shift(int row) const;
     void drop_branch(OutlineDrop const&);
     int panel_button_at(QPoint const&) const;
+    bool is_more_panels_button_at(QPoint const&) const;
     void paint_outline(QPainter&, PinnedRegion const&, QRect const& clip, QColor const& text_color);
     bool pinned_tabs_are_tiles() const;
     int vertical_bar_width() const;
@@ -492,6 +493,7 @@ private:
     int m_tracked_level { 0 };
     // A panel opens once a drag rests on its button.
     QTimer* m_panel_hover_timer { nullptr };
+    // The panel that opens if a drag stays on its button, or MORE_PANELS_HOVERED for the button of the other panels.
     int m_hovered_panel { 0 };
     QTimer* m_select_last_tab_timer { nullptr };
 };

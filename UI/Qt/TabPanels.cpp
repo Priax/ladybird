@@ -36,6 +36,7 @@ static constexpr int PANEL_STRIP_BOTTOM_MARGIN = 6;
 // Lines the active panel up with the favicons of the collapsed sidebar.
 static constexpr int COLLAPSED_CELL_LEFT = 5;
 static constexpr PaintedItems::Id NEW_PANEL_ITEM = -1;
+static constexpr PaintedItems::Id MORE_PANELS_ITEM = -2;
 static constexpr int FOOTER_BUTTON_SIZE = 28;
 static constexpr int FOOTER_MARGIN = 4;
 // Centers the button that stays in the collapsed sidebar under the favicons, which sit left of the middle.
@@ -108,15 +109,30 @@ TabPanelStrip::TabPanelStrip(TabBar& tab_bar, QWidget* parent)
             focus_item(panel);
         if (!QAccessible::isActive())
             return;
-        if (auto items = painted_items(); items != m_announced_items) {
-            m_announced_items = items;
-            painted_items_changed(*this);
-        }
+        report_items();
         if (auto panel = m_tab_bar.outline().active_panel(); panel != m_announced_panel) {
             painted_item_selection_changed(*this, std::exchange(m_announced_panel, panel));
             painted_item_selection_changed(*this, panel);
         }
     });
+}
+
+void TabPanelStrip::report_items()
+{
+    if (auto items = painted_items(); QAccessible::isActive() && items != m_announced_items) {
+        m_announced_items = items;
+        painted_items_changed(*this);
+    }
+}
+
+void TabPanelStrip::set_shows_all_panels(bool shows_all_panels)
+{
+    if (m_shows_all_panels == shows_all_panels)
+        return;
+    m_shows_all_panels = shows_all_panels;
+    m_hovered_cell = -1;
+    update_height();
+    update();
 }
 
 void TabPanelStrip::set_expanded(bool expanded)
@@ -134,18 +150,42 @@ void TabPanelStrip::set_layout_width(int width)
     m_layout_width = width;
     update_height();
     update();
+    report_items();
 }
 
 int TabPanelStrip::columns() const
 {
-    return std::max(1, m_layout_width / PANEL_CELL_SIZE);
+    return std::max(2, m_layout_width / PANEL_CELL_SIZE);
+}
+
+bool TabPanelStrip::overflows() const
+{
+    return !m_shows_all_panels && m_tab_bar.outline().panels().size() + 1 > columns();
+}
+
+QList<PaintedItems::Id> TabPanelStrip::cells() const
+{
+    auto const& panels = m_tab_bar.outline().panels();
+    PaintedItems::Id active = m_tab_bar.outline().active_panel();
+    if (!m_expanded)
+        return { active };
+    auto is_overflowing = overflows();
+    auto room = is_overflowing ? columns() - 1 : panels.size();
+    QList<PaintedItems::Id> cells;
+    for (qsizetype index = 0; index < room; ++index)
+        cells.append(panels[index].id);
+    // The panel shown always has its button.
+    if (!cells.contains(active))
+        cells.last() = active;
+    cells.append(is_overflowing ? MORE_PANELS_ITEM : NEW_PANEL_ITEM);
+    return cells;
 }
 
 void TabPanelStrip::update_height()
 {
     // NB: The last cell adds a panel.
     auto cells = static_cast<int>(m_tab_bar.outline().panels().size()) + 1;
-    auto rows = (cells + columns() - 1) / columns();
+    auto rows = overflows() ? 1 : (cells + columns() - 1) / columns();
     setFixedHeight((rows * PANEL_CELL_SIZE) + PANEL_STRIP_BOTTOM_MARGIN);
 }
 
@@ -159,17 +199,8 @@ QRect TabPanelStrip::cell_rect(int cell) const
 
 int TabPanelStrip::cell_at(QPoint position) const
 {
-    auto const& panels = m_tab_bar.outline().panels();
-    if (!m_expanded) {
-        if (!cell_rect(0).contains(position))
-            return -1;
-        for (int cell = 0; cell < panels.size(); ++cell) {
-            if (panels[cell].id == m_tab_bar.outline().active_panel())
-                return cell;
-        }
-        return -1;
-    }
-    for (int cell = 0; cell <= panels.size(); ++cell) {
+    auto count = cells().size();
+    for (int cell = 0; cell < count; ++cell) {
         if (cell_rect(cell).contains(position))
             return cell;
     }
@@ -179,8 +210,13 @@ int TabPanelStrip::cell_at(QPoint position) const
 int TabPanelStrip::panel_at(QPoint position) const
 {
     auto cell = cell_at(position);
-    auto const& panels = m_tab_bar.outline().panels();
-    return cell >= 0 && cell < panels.size() ? panels[cell].id : 0;
+    return cell < 0 ? 0 : static_cast<int>(std::max<PaintedItems::Id>(cells()[cell], 0));
+}
+
+bool TabPanelStrip::is_more_button_at(QPoint position) const
+{
+    auto cell = cell_at(position);
+    return cell >= 0 && cells()[cell] == MORE_PANELS_ITEM;
 }
 
 void TabPanelStrip::set_drop_panel(int panel)
@@ -230,10 +266,10 @@ Optional<ToolTipContent> TabPanelStrip::tooltip_at(QPoint position) const
     if (cell < 0)
         return {};
     auto const& outline = m_tab_bar.outline();
-    QString text = "New Panel";
+    QString text = is_more_button_at(position) ? "More Panels" : "New Panel";
     if (auto const* panel = outline.panel(panel_at(position)))
         text = QStringLiteral("%1 (%2)").arg(panel->name).arg(outline.tab_count(panel->id, m_tab_bar.outline_order()));
-    return ToolTipContent { .text = text, .rect = cell_rect(m_expanded ? cell : 0) };
+    return ToolTipContent { .text = text, .rect = cell_rect(cell) };
 }
 
 bool TabPanelStrip::event(QEvent* event)
@@ -279,7 +315,7 @@ void TabPanelStrip::keyPressEvent(QKeyEvent* event)
 
 bool TabPanelStrip::press_key_on_item(QKeyEvent const& event)
 {
-    auto const items = shown_items();
+    auto const items = cells();
     auto item = focused_painted_item();
     auto position = items.indexOf(item);
     if (position < 0)
@@ -316,7 +352,7 @@ bool TabPanelStrip::press_key_on_item(QKeyEvent const& event)
     case Qt::Key_Return:
     case Qt::Key_Enter:
         act_on_painted_item(item, PaintedItems::Action::Press);
-        if (item != NEW_PANEL_ITEM && m_tab_bar.takes_keyboard_focus())
+        if (item > 0 && m_tab_bar.takes_keyboard_focus())
             m_tab_bar.setFocus(Qt::ShortcutFocusReason);
         return true;
     case Qt::Key_F2:
@@ -338,17 +374,11 @@ void TabPanelStrip::focus_item(PaintedItems::Id item)
     painted_item_focused(*this, item);
 }
 
-// NB: The collapsed sidebar only has room for the panel shown.
-QList<PaintedItems::Id> TabPanelStrip::shown_items() const
-{
-    return m_expanded ? painted_items() : QList<PaintedItems::Id> { m_tab_bar.outline().active_panel() };
-}
-
 PaintedItems::Id TabPanelStrip::focused_painted_item() const
 {
     if (!hasFocus())
         return 0;
-    return shown_items().contains(m_focused_item) ? m_focused_item : m_tab_bar.outline().active_panel();
+    return cells().contains(m_focused_item) ? m_focused_item : m_tab_bar.outline().active_panel();
 }
 
 void TabPanelStrip::paintEvent(QPaintEvent*)
@@ -356,7 +386,6 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     auto const& outline = m_tab_bar.outline();
-    auto const& panels = outline.panels();
     auto text_color = Theme::chrome(*this).text;
 
     auto fill_cell = [&](QRect const& cell, qreal alpha) {
@@ -367,17 +396,16 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
         painter.drawRoundedRect(QRectF(cell).adjusted(1, 1, -1, -1), 6, 6);
     };
 
-    auto paint_panel = [&](int cell, QRect const& rect) {
-        auto const& panel = panels[cell];
+    auto paint_panel = [&](TabOutline::Panel const& panel, QRect const& rect, bool is_hovered) {
         auto is_active = panel.id == outline.active_panel();
         if (panel.id == m_drop_panel)
             fill_cell(rect, 0.30);
         else if (is_active)
             fill_cell(rect, 0.14);
-        else if (cell == m_hovered_cell)
+        else if (is_hovered)
             fill_cell(rect, 0.07);
 
-        painter.setOpacity(is_active || cell == m_hovered_cell ? 1.0 : 0.65);
+        painter.setOpacity(is_active || is_hovered ? 1.0 : 0.65);
         paint_panel_icon(painter, rect, panel.icon, panel.name, panel.color.isValid() ? panel.color : text_color);
         painter.setOpacity(1.0);
         if (is_active) {
@@ -392,32 +420,38 @@ void TabPanelStrip::paintEvent(QPaintEvent*)
         painter.drawRoundedRect(QRectF(rect).adjusted(2, 2, -2, -2), 5, 5);
     };
 
-    if (!m_expanded) {
-        paint_panel(index_of(outline.active_panel()), cell_rect(0));
-        if (hasFocus())
-            paint_focus_ring(cell_rect(0));
-        return;
+    auto paint_button = [&](PaintedItems::Id item, QRect const& rect, bool is_hovered) {
+        if (is_hovered)
+            fill_cell(rect, 0.07);
+        painter.setPen(QPen(Theme::chrome(*this).muted, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        auto center = QRectF(rect).center();
+        if (item == MORE_PANELS_ITEM) {
+            painter.drawPolyline(QPolygonF { { center + QPointF(-4.5, -2) }, { center + QPointF(0, 2.5) }, { center + QPointF(4.5, -2) } });
+            return;
+        }
+        painter.drawLine(center - QPointF(5, 0), center + QPointF(5, 0));
+        painter.drawLine(center - QPointF(0, 5), center + QPointF(0, 5));
+    };
+
+    auto const items = cells();
+    for (int cell = 0; cell < items.size(); ++cell) {
+        auto is_hovered = m_expanded && cell == m_hovered_cell;
+        if (auto const* panel = outline.panel(static_cast<int>(items[cell])); !panel)
+            paint_button(items[cell], cell_rect(cell), is_hovered);
+        else if (!m_is_dragging || panel->id != m_pressed_panel)
+            paint_panel(*panel, cell_rect(cell), is_hovered);
     }
-    for (int cell = 0; cell < panels.size(); ++cell) {
-        if (!m_is_dragging || panels[cell].id != m_pressed_panel)
-            paint_panel(cell, cell_rect(cell));
-    }
-    auto rect = cell_rect(static_cast<int>(panels.size()));
-    if (m_hovered_cell == panels.size())
-        fill_cell(rect, 0.07);
-    painter.setPen(QPen(Theme::chrome(*this).muted, 1.5, Qt::SolidLine, Qt::RoundCap));
-    auto center = QRectF(rect).center();
-    painter.drawLine(center - QPointF(5, 0), center + QPointF(5, 0));
-    painter.drawLine(center - QPointF(0, 5), center + QPointF(0, 5));
     if (auto item = focused_painted_item(); item && !m_is_dragging)
-        paint_focus_ring(cell_rect(static_cast<int>(painted_items().indexOf(item))));
+        paint_focus_ring(cell_rect(static_cast<int>(items.indexOf(item))));
 
     if (m_is_dragging) {
         // The dragged panel covers those that it passes over.
         painter.setPen(Qt::NoPen);
         painter.setBrush(Theme::chrome(*this).sidebar_active_tab);
         painter.drawRoundedRect(QRectF(dragged_rect()).adjusted(1, 1, -1, -1), 6, 6);
-        paint_panel(index_of(m_pressed_panel), dragged_rect());
+        if (auto const* panel = outline.panel(m_pressed_panel))
+            paint_panel(*panel, dragged_rect(), true);
     }
 }
 
@@ -433,7 +467,8 @@ int TabPanelStrip::index_of(int id) const
 
 QRect TabPanelStrip::dragged_rect() const
 {
-    auto last = static_cast<int>(m_tab_bar.outline().panels().size()) - 1;
+    // NB: The last cell is a button.
+    auto last = static_cast<int>(cells().size()) - 2;
     auto position = m_drag_position - m_press_offset;
     return {
         std::clamp(position.x(), 0, std::min(columns() - 1, last) * PANEL_CELL_SIZE),
@@ -453,11 +488,14 @@ void TabPanelStrip::drag_panel_to(QPoint position)
         qApp->installEventFilter(this);
     }
     m_drag_position = position;
+    if (is_more_button_at(position))
+        set_shows_all_panels(true);
 
     // The other panels make way once the dragged one covers half of their place.
     auto center = dragged_rect().center();
     auto cell = ((center.y() / PANEL_CELL_SIZE) * columns()) + (center.x() / PANEL_CELL_SIZE);
-    m_tab_bar.outline().move_panel(m_pressed_panel, cell);
+    if (cells().indexOf(m_pressed_panel) != cell)
+        m_tab_bar.outline().move_panel(m_pressed_panel, cell);
     update();
 }
 
@@ -467,6 +505,7 @@ void TabPanelStrip::end_panel_drag()
     if (!m_is_dragging)
         return;
     m_is_dragging = false;
+    set_shows_all_panels(false);
     qApp->removeEventFilter(this);
     m_tab_bar.outline_changed();
     update();
@@ -495,7 +534,7 @@ void TabPanelStrip::mousePressEvent(QMouseEvent* event)
         return;
     auto panel = panel_at(event->pos());
     if (!panel) {
-        add_panel();
+        act_on_painted_item(cells()[cell], PaintedItems::Action::Press);
         return;
     }
     if (m_expanded) {
@@ -571,25 +610,29 @@ QList<PaintedItems::Id> TabPanelStrip::painted_items() const
     QList<PaintedItems::Id> items;
     for (auto const& panel : m_tab_bar.outline().panels())
         items.append(panel.id);
-    items.append(NEW_PANEL_ITEM);
+    items.append(overflows() ? MORE_PANELS_ITEM : NEW_PANEL_ITEM);
     return items;
 }
 
 std::optional<PaintedItems::Item> TabPanelStrip::painted_item(PaintedItems::Id id) const
 {
     auto const& outline = m_tab_bar.outline();
-    auto cell = static_cast<int>(painted_items().indexOf(id));
-    if (cell < 0)
+    auto index = static_cast<int>(painted_items().indexOf(id));
+    if (index < 0)
         return {};
     PaintedItems::Item item;
-    item.position = cell + 1;
+    item.position = index + 1;
     item.item_count = static_cast<int>(outline.panels().size()) + 1;
-    auto is_active = id == outline.active_panel();
-    // NB: The collapsed sidebar only has room for the panel shown.
-    if (m_expanded || is_active)
-        item.rect = cell_rect(m_expanded ? cell : 0);
+    if (auto cell = cells().indexOf(id); cell >= 0)
+        item.rect = cell_rect(static_cast<int>(cell));
     if (id == NEW_PANEL_ITEM) {
         item.name = "New Panel";
+        return item;
+    }
+    if (id == MORE_PANELS_ITEM) {
+        item.name = "More Panels";
+        item.role = QAccessible::ButtonMenu;
+        item.state.hasPopup = true;
         return item;
     }
     auto tab_count = outline.tab_count(static_cast<int>(id), m_tab_bar.outline_order());
@@ -597,7 +640,7 @@ std::optional<PaintedItems::Item> TabPanelStrip::painted_item(PaintedItems::Id i
     item.description = tab_count == 1 ? QStringLiteral("1 tab") : QStringLiteral("%1 tabs").arg(tab_count);
     item.role = QAccessible::PageTab;
     item.state.selectable = true;
-    item.state.selected = is_active;
+    item.state.selected = id == outline.active_panel();
     item.has_menu = true;
     return item;
 }
@@ -605,11 +648,37 @@ std::optional<PaintedItems::Item> TabPanelStrip::painted_item(PaintedItems::Id i
 void TabPanelStrip::act_on_painted_item(PaintedItems::Id id, PaintedItems::Action action)
 {
     if (action == PaintedItems::Action::ShowMenu)
-        show_menu(static_cast<int>(id), mapToGlobal(cell_rect(m_expanded ? index_of(static_cast<int>(id)) : 0).center()));
+        show_menu(static_cast<int>(id), mapToGlobal(cell_rect(std::max(0, static_cast<int>(cells().indexOf(id)))).center()));
     else if (id == NEW_PANEL_ITEM)
         add_panel();
+    else if (id == MORE_PANELS_ITEM)
+        show_more_panels_menu();
     else
         m_tab_bar.tab_widget()->keep_focus_during([&] { activate(static_cast<int>(id)); });
+}
+
+static QAction* add_panel_action(QMenu& menu, TabOutline::Panel const& panel)
+{
+    auto icon = create_panel_icon(panel.icon, panel.color.isValid() ? panel.color : ChromeStyle::chrome_text(menu.palette()), menu.devicePixelRatioF());
+    auto name = panel.icon.isEmpty() || panel.icon.startsWith(LUCIDE_PREFIX) ? panel.name : QStringLiteral("%1 %2").arg(panel.icon, panel.name);
+    return menu.addAction(icon, name.replace('&', "&&"));
+}
+
+void TabPanelStrip::show_more_panels_menu()
+{
+    auto* menu = &m_tab_bar.create_sidebar_menu();
+    auto const items = cells();
+    for (auto const& panel : m_tab_bar.outline().panels()) {
+        if (items.contains(panel.id))
+            continue;
+        connect(add_panel_action(*menu, panel), &QAction::triggered, this, [this, id = panel.id] {
+            act_on_painted_item(id, PaintedItems::Action::Press);
+        });
+    }
+    menu->addSeparator();
+    connect(menu->addAction("&New Panel…"), &QAction::triggered, this, &TabPanelStrip::add_panel);
+    auto button = cell_rect(static_cast<int>(items.indexOf(MORE_PANELS_ITEM)));
+    m_tab_bar.execute_sidebar_menu(*menu, mapToGlobal(button.bottomLeft() + QPoint(0, 4)));
 }
 
 void TabPanelStrip::show_menu(int id, QPoint global_position)
@@ -839,9 +908,7 @@ void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
 
     menu.clear();
     for (auto const& panel : outline.panels()) {
-        auto icon = create_panel_icon(panel.icon, panel.color.isValid() ? panel.color : ChromeStyle::chrome_text(menu.palette()), menu.devicePixelRatioF());
-        auto name = panel.icon.isEmpty() || panel.icon.startsWith(LUCIDE_PREFIX) ? panel.name : QStringLiteral("%1 %2").arg(panel.icon, panel.name);
-        auto* action = menu.addAction(icon, name.replace('&', "&&"));
+        auto* action = add_panel_action(menu, panel);
         action->setEnabled(panel.id != outline.panel_of(tabs.first()));
         QObject::connect(action, &QAction::triggered, &tab_bar, [&tab_bar, tabs, id = panel.id] {
             tab_bar.move_to_panel(tabs, id);

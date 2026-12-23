@@ -152,6 +152,7 @@ static constexpr int OUTLINE_INDENT = 12;
 // How far the pointer moves sideways to nest a dragged tab one level deeper.
 static constexpr int OUTLINE_DRAG_LEVEL_DISTANCE = 18;
 static constexpr int PANEL_OPEN_ON_DRAG_DELAY_MS = 450;
+static constexpr int MORE_PANELS_HOVERED = -1;
 static constexpr int SELECT_LAST_TAB_DELAY_MS = 180;
 static constexpr int TAB_DRAG_ICON_CARD_SIZE = 30;
 static constexpr int TAB_DRAG_BADGE_HEIGHT = 16;
@@ -3253,7 +3254,10 @@ void TabBar::update_strip_drag(QPoint position)
     auto panel = dragged_tab->is_pinned() ? 0 : panel_button_at(position);
     auto is_own_panel = panel == m_outline.panel_of(outline_key(dragged_tab));
     m_tab_widget->panel_strip()->set_drop_panel(is_own_panel ? 0 : panel);
-    if (auto hovered = panel == m_outline.active_panel() ? 0 : panel; hovered != m_hovered_panel) {
+    auto hovered = panel == m_outline.active_panel() ? 0 : panel;
+    if (!dragged_tab->is_pinned() && is_more_panels_button_at(position))
+        hovered = MORE_PANELS_HOVERED;
+    if (hovered != m_hovered_panel) {
         m_hovered_panel = hovered;
         if (hovered)
             m_panel_hover_timer->start();
@@ -3300,6 +3304,10 @@ void TabBar::open_hovered_panel()
     auto panel = exchange(m_hovered_panel, 0);
     if (!panel || !m_strip_drag_card)
         return;
+    if (panel == MORE_PANELS_HOVERED) {
+        m_tab_widget->panel_strip()->set_shows_all_panels(true);
+        return;
+    }
     clear_drop_preview();
     m_outline.set_active_panel(panel);
     outline_changed();
@@ -3360,6 +3368,7 @@ void TabBar::end_strip_drag()
     m_dragged_whole_groups.clear();
 
     m_tab_widget->panel_strip()->set_drop_panel(0);
+    m_tab_widget->panel_strip()->set_shows_all_panels(false);
     delete m_strip_drag_card;
     m_strip_drag_card = nullptr;
     m_tab_drag_pixmap = {};
@@ -4352,6 +4361,12 @@ int TabBar::panel_button_at(QPoint const& position) const
     if (!strip || !strip->isVisible())
         return 0;
     return strip->panel_at(strip->mapFromGlobal(mapToGlobal(position)));
+}
+
+bool TabBar::is_more_panels_button_at(QPoint const& position) const
+{
+    auto* strip = m_tab_widget ? m_tab_widget->panel_strip() : nullptr;
+    return strip && strip->isVisible() && strip->is_more_button_at(strip->mapFromGlobal(mapToGlobal(position)));
 }
 
 static void paint_fold_chevron(QPainter& painter, QPointF center, bool folded, QColor const& color)
