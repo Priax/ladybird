@@ -3329,8 +3329,9 @@ void TabBar::select_last_tab()
     auto panel = m_outline.active_panel();
     if (auto* current = m_tab_widget->tab(currentIndex()); current && !current->is_pinned() && m_outline.panel_of(outline_key(current)) == panel)
         return;
-    if (auto last = m_outline.last_tab(panel, outline_order()))
-        setCurrentIndex(m_tab_widget->index_of(reinterpret_cast<Tab*>(last)));
+    // Selecting an unloaded tab would load it, so the page shown stays until the user picks a tab.
+    if (auto* last = reinterpret_cast<Tab*>(m_outline.last_tab(panel, outline_order())); last && last->is_loaded())
+        setCurrentIndex(m_tab_widget->index_of(last));
 }
 
 void TabBar::step_panel(int step, StepsAround steps_around)

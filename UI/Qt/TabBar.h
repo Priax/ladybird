@@ -149,7 +149,7 @@ public:
         // Leaves the time to go through several panels without loading a tab of each.
         AfterDelay,
     };
-    // Shows a panel, and goes back to the tab last used in it.
+    // Shows a panel, and goes back to the tab last used in it if that one is loaded.
     void switch_to_panel(int panel, SelectLastTab);
     enum class StepsAround : u8 {
         No,
