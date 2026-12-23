@@ -500,27 +500,27 @@ void Application::create_application_actions(PageOptions const& options)
             window->open_next_tab();
     });
 
-    m_open_next_panel_action = make_action("Open Next Tab P&anel"sv, [this]() {
+    m_open_next_panel_action = make_action("Next P&anel"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->tab_widget().tab_bar()->step_panel(1, TabBar::StepsAround::Yes);
     });
 
-    m_new_panel_action = make_action("New Ta&b Panel…"sv, [this]() {
+    m_new_panel_action = make_action("Ne&w Panel…"sv, [this]() {
         if (auto* window = active_window_if_any(); window && window->tab_widget().panel_strip()->isVisible())
             window->tab_widget().panel_strip()->add_panel();
     });
 
-    m_edit_panel_action = make_action("&Edit Tab Panel…"sv, [this]() {
+    m_edit_panel_action = make_action("&Edit Panel…"sv, [this]() {
         if (auto* window = active_window_if_any(); window && window->tab_widget().panel_strip()->isVisible())
             window->tab_widget().panel_strip()->edit_panel(window->tab_widget().tab_bar()->outline().active_panel());
     });
 
-    m_group_tabs_action = make_action("&Group Selected Tabs…"sv, [this]() {
+    m_group_tabs_action = make_action("&Group Tabs…"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->tab_widget().tab_bar()->group_selected_tabs();
     });
 
-    m_open_previous_panel_action = make_action("Open Previous Tab Pa&nel"sv, [this]() {
+    m_open_previous_panel_action = make_action("Previous Pane&l"sv, [this]() {
         if (auto* window = active_window_if_any())
             window->tab_widget().tab_bar()->step_panel(-1, TabBar::StepsAround::Yes);
     });

@@ -68,7 +68,7 @@ public:
         if (role != Qt::ToolTipRole && role != Qt::AccessibleTextRole)
             return {};
         if (icon.isEmpty())
-            return QStringLiteral("Initial of the name");
+            return QStringLiteral("First letter of the name");
         return icon.startsWith(LUCIDE_PREFIX) ? icon.sliced(LUCIDE_PREFIX.size()).replace('-', ' ') : icon;
     }
 
@@ -140,7 +140,7 @@ public:
         m_name->setText(panel.name);
         m_name->selectAll();
         m_search = new NativeTextEditingLineEdit(this);
-        m_search->setPlaceholderText("Search an icon");
+        m_search->setPlaceholderText("Search icons");
         m_search->installEventFilter(this);
 
         m_model = new PanelIconModel(panel.icon, this);
@@ -157,7 +157,7 @@ public:
         m_grid->setItemDelegate(new PanelIconDelegate(*m_name, panel.color, m_grid));
         m_grid->setModel(m_model);
         m_grid->setFixedSize((ICON_COLUMNS * ICON_TILE_SIZE) + SCROLL_BAR_WIDTH + 2, ICON_ROWS * ICON_TILE_SIZE);
-        m_no_match = new QLabel("No icon has this name.", m_grid);
+        m_no_match = new QLabel("No icons found", m_grid);
         m_no_match->setAlignment(Qt::AlignCenter);
         m_no_match->setGeometry(m_grid->rect());
 

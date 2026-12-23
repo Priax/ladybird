@@ -592,7 +592,7 @@ void Tab::create_tab_context_menu()
     m_context_menu->addAction(unload_tab_action);
     m_context_menu->addSeparator();
     auto* panels_menu = m_context_menu->addMenu("Move to &Panel");
-    auto* groups_menu = m_context_menu->addMenu("Tab &Group");
+    auto* groups_menu = m_context_menu->addMenu("Move to &Group");
     m_context_menu->addSeparator();
     m_context_menu->addAction(move_to_new_window_action);
     m_context_menu->addAction(copy_link_action);

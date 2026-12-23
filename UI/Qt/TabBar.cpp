@@ -1533,7 +1533,7 @@ std::optional<PaintedItems::Item> TabBar::painted_item(PaintedItems::Id id) cons
     if (row >= 0)
         item.level = m_outline_rows[row].level + 1;
     if (auto* parent = tab_of_item(static_cast<PaintedItems::Id>(m_outline.parent_of(key))))
-        item.description = QStringLiteral("Below %1").arg(parent->title());
+        item.description = QStringLiteral("Under %1").arg(parent->title());
     else if (auto const* own_group = m_outline.group(m_outline.group_of(key)))
         item.description = QStringLiteral("In group %1").arg(own_group->name);
     return item;

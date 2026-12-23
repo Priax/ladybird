@@ -215,7 +215,7 @@ void TabPanelStrip::activate(int panel)
 
 void TabPanelStrip::add_panel()
 {
-    auto look = ask_for_panel(*this, "New Panel");
+    auto look = ask_for_panel(*this, "New panel");
     if (!look.has_value())
         return;
     auto panel = m_tab_bar.outline().add_panel(look->name, look->icon);
@@ -228,7 +228,7 @@ void TabPanelStrip::edit_panel(int id, PanelDialogFocus focus)
     auto const* panel = m_tab_bar.outline().panel(id);
     if (!panel)
         return;
-    auto look = ask_for_panel(*this, "Edit Panel", *panel, focus);
+    auto look = ask_for_panel(*this, "Edit panel", *panel, focus);
     // NB: The panel can go while the dialog is open.
     panel = m_tab_bar.outline().panel(id);
     if (!look.has_value() || !panel)
@@ -642,7 +642,7 @@ void TabPanelStrip::show_menu(int id, QPoint global_position)
     };
     auto* menu = &m_tab_bar.create_sidebar_menu();
     connect(menu->addAction("&Rename…"), &QAction::triggered, this, [this, id] { edit_panel(id); });
-    connect(menu->addAction("&Icon…"), &QAction::triggered, this, [this, id] { edit_panel(id, PanelDialogFocus::Icon); });
+    connect(menu->addAction("Change &Icon…"), &QAction::triggered, this, [this, id] { edit_panel(id, PanelDialogFocus::Icon); });
     add_color_menu(*menu, panel.color, true, [panel, apply](QColor color) mutable {
         panel.color = color;
         apply(panel);
@@ -663,7 +663,7 @@ void TabPanelStrip::show_menu(int id, QPoint global_position)
     add_move("Move &Left", index - 1);
     add_move("Move Ri&ght", index + 1);
     menu->addSeparator();
-    auto* remove = menu->addAction("&Delete Panel, Keep Its Tabs");
+    auto* remove = menu->addAction("&Delete Panel and Keep Tabs");
     remove->setEnabled(outline.panels().size() > 1);
     connect(remove, &QAction::triggered, this, [this, id] {
         m_tab_bar.outline().remove_panel(id);
@@ -865,7 +865,7 @@ void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
     }
     menu.addSeparator();
     QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
-        if (auto look = ask_for_panel(tab_bar, "New Panel"))
+        if (auto look = ask_for_panel(tab_bar, "New panel"))
             tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(look->name, look->icon));
     });
 }
@@ -897,7 +897,7 @@ void fill_groups_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
 
 void ask_for_group(TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
 {
-    if (auto name = ask_for_text(tab_bar, "New Group", "Name:", {}); !name.isEmpty())
+    if (auto name = ask_for_text(tab_bar, "New group", "Name:", {}); !name.isEmpty())
         tab_bar.create_group_with(tabs, name, next_group_color(tab_bar.outline()));
 }
 
@@ -906,7 +906,7 @@ void rename_group(TabBar& tab_bar, int id)
     auto const* group = tab_bar.outline().group(id);
     if (!group)
         return;
-    auto name = ask_for_text(tab_bar, "Rename Group", "Name:", group->name);
+    auto name = ask_for_text(tab_bar, "Rename group", "Name:", group->name);
     // NB: The group can go while the dialog is open.
     group = tab_bar.outline().group(id);
     if (name.isEmpty() || !group)
@@ -932,7 +932,7 @@ void show_selected_tabs_menu(TabBar& tab_bar, QPoint global_position)
 
     auto* menu = &tab_bar.create_sidebar_menu();
     fill_panels_menu(*menu->addMenu("Move to &Panel"), tab_bar, tabs);
-    fill_groups_menu(*menu->addMenu("Tab &Group"), tab_bar, tabs);
+    fill_groups_menu(*menu->addMenu("Move to &Group"), tab_bar, tabs);
     menu->addSeparator();
     add_new_window_action(*menu, tab_bar, tabs);
     menu->addSeparator();
