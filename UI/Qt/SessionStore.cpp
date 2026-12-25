@@ -345,6 +345,20 @@ ErrorOr<Database::MigrationOutcome> SessionStore::migrate_schema(Database::Datab
     return PersistedStorage::migrate_schema(database, mode);
 }
 
+ErrorOr<Vector<i64>> SessionStore::ids_in_use(Database::Database& database)
+{
+    Vector<i64> ids;
+    auto statement = TRY(database.prepare_statement("SELECT id FROM Sessions;"sv));
+    TRY(database.try_execute_bound_statement(
+        statement,
+        [](auto&) -> ErrorOr<void> { return {}; },
+        [&](Database::ResultRow& row) -> ErrorOr<void> {
+            ids.append(TRY(row.read_integer<i64>("id"sv)));
+            return {};
+        }));
+    return ids;
+}
+
 ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(Database::Database& database)
 {
     if (database.options().foreign_keys != Database::Database::ForeignKeys::Yes)

@@ -164,6 +164,9 @@ public:
 
     static ErrorOr<Database::MigrationOutcome> migrate_schema(Database::Database&, Database::MigrationMode = Database::MigrationMode::Apply);
 
+    // Returns the ids of the windows and closed tabs in the database. Any other id can be given out again.
+    static ErrorOr<Vector<i64>> ids_in_use(Database::Database&);
+
     static ErrorOr<NonnullOwnPtr<SessionStore>> create(Database::Database&, SessionLaunchPolicy = SessionLaunchPolicy::None);
     static NonnullOwnPtr<SessionStore> create();
 

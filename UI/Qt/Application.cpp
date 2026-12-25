@@ -1549,6 +1549,8 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
         auto session_database = TRY(Database::Database::create(data_directory, "Sessions"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
         if (TRY(SessionStore::migrate_schema(session_database)) != Database::MigrationOutcome::Success)
             return Error::from_string_literal("Sessions database was created by a newer Ladybird version");
+        // NB: Creating the store can already give a new id to the window of pinned tabs.
+        TabPanelsFile::keep_only_windows(TRY(SessionStore::ids_in_use(session_database)));
         return SessionStore::create(session_database, launch_restore_policy());
     }();
     if (session_store.is_error()) {

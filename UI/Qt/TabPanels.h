@@ -148,6 +148,8 @@ class TabPanelsFile {
 public:
     // Nothing is saved until this is called.
     static void set_directory(QString const&);
+    // Forgets the windows that are not in the session database, as a new window can get the id of one of them.
+    static void keep_only_windows(ReadonlySpan<i64> ids);
     // Returns the last saved panels, without tabs, for a window that was not saved.
     static QJsonObject load(qint64 window_id);
     static void save(qint64 window_id, QJsonObject outline);

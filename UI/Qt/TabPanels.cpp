@@ -859,10 +859,48 @@ static QJsonObject read_panels_file()
     return QJsonDocument::fromJson(file.readAll()).object();
 }
 
+static void write_panels_file(QJsonObject const& contents)
+{
+    QSaveFile file(s_panels_path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        qWarning("Unable to save the tab panels: %s", qPrintable(file.errorString()));
+        return;
+    }
+    file.write(QJsonDocument(contents).toJson(QJsonDocument::Compact));
+    if (!file.commit())
+        qWarning("Unable to save the tab panels: %s", qPrintable(file.errorString()));
+}
+
 void TabPanelsFile::set_directory(QString const& directory)
 {
     s_panels_path = QDir(directory).filePath("TabPanels.json");
     s_closed_tabs = read_panels_file()["closedTabs"].toObject();
+}
+
+void TabPanelsFile::keep_only_windows(ReadonlySpan<i64> ids)
+{
+    // The tab that a closed tab was under went away with its window. The name of the panel still tells where it goes.
+    for (auto it = s_closed_tabs.begin(); it != s_closed_tabs.end(); ++it) {
+        auto place = it.value().toObject();
+        if (ids.contains_slow(place["window"].toString().toLongLong()))
+            continue;
+        place.remove("window");
+        place.remove("parent");
+        it.value() = place;
+    }
+
+    auto file = read_panels_file();
+    auto windows = file["windows"].toObject();
+    auto const saved_count = windows.size();
+    for (auto const& id : windows.keys()) {
+        if (!ids.contains_slow(id.toLongLong()))
+            windows.remove(id);
+    }
+    if (windows.size() == saved_count)
+        return;
+    file["windows"] = windows;
+    file["closedTabs"] = s_closed_tabs;
+    write_panels_file(file);
 }
 
 QJsonObject TabPanelsFile::load(qint64 window_id)
@@ -886,14 +924,7 @@ void TabPanelsFile::save(qint64 window_id, QJsonObject outline)
     windows[QString::number(window_id)] = outline;
     remove_oldest_beyond(windows, MAX_SAVED_WINDOWS);
 
-    QSaveFile file(s_panels_path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        qWarning("Unable to save the tab panels: %s", qPrintable(file.errorString()));
-        return;
-    }
-    file.write(QJsonDocument(QJsonObject { { "windows", windows }, { "closedTabs", s_closed_tabs }, { "panels", panels }, { "active", active } }).toJson(QJsonDocument::Compact));
-    if (!file.commit())
-        qWarning("Unable to save the tab panels: %s", qPrintable(file.errorString()));
+    write_panels_file({ { "windows", windows }, { "closedTabs", s_closed_tabs }, { "panels", panels }, { "active", active } });
 }
 
 void TabPanelsFile::tab_closed(qint64 tab_id, QJsonObject place)
