@@ -371,6 +371,10 @@ private:
     class TabCloseOperation;
     // The loaded tabs that the strip shows. Unloaded ones are left out, since selecting a tab loads it.
     QList<int> tabs_to_step_through() const;
+    // Selects a tab that the strip shows, or the last one without an index or past the end.
+    void select_shown_tab(Optional<int> index);
+    // Selects a tab with a key of the number row that types a digit only with Shift. Returns `true` if it did.
+    bool handle_number_row_event(QKeyEvent&);
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;

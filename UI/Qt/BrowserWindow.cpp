@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/NeverDestroyed.h>
 #include <AK/Platform.h>
 #include <AK/StdLibExtras.h>
@@ -654,15 +655,19 @@ BrowserWindow::~BrowserWindow()
 static constexpr auto minimize_shortcut = Qt::CTRL | Qt::Key_M;
 #endif
 
-static void for_each_tab_shortcut(Function<void(QKeySequence const&, Optional<int>)> const& visit)
+static Vector<Qt::KeyboardModifier, 2> tab_selection_modifiers()
 {
     // On Linux, Alt+number is the conventional shortcut for selecting a tab.
-    Vector<Qt::KeyboardModifier, 2> tab_selection_modifiers { Qt::ControlModifier };
+    Vector<Qt::KeyboardModifier, 2> modifiers { Qt::ControlModifier };
 #if !defined(AK_OS_MACOS) && !defined(AK_OS_WINDOWS)
-    tab_selection_modifiers.append(Qt::AltModifier);
+    modifiers.append(Qt::AltModifier);
 #endif
+    return modifiers;
+}
 
-    for (auto modifier : tab_selection_modifiers) {
+static void for_each_tab_shortcut(Function<void(QKeySequence const&, Optional<int>)> const& visit)
+{
+    for (auto modifier : tab_selection_modifiers()) {
         for (int i = 0; i < 8; ++i)
             visit(QKeySequence(modifier | static_cast<Qt::Key>(Qt::Key_1 + i)), i);
         visit(QKeySequence(modifier | Qt::Key_9), {});
@@ -685,13 +690,31 @@ void BrowserWindow::initialize_application_actions()
     Application::the().add_global_application_actions(*this);
 
     for_each_tab_shortcut([this](auto const& key, Optional<int> index) {
-        new QShortcut(key, this, [this, index] {
-            auto tabs = m_tabs_container->tab_bar()->shown_tabs();
-            auto last = static_cast<int>(tabs.size()) - 1;
-            if (last >= 0)
-                m_tabs_container->set_current_index(tabs[min(index.value_or(last), last)]);
-        });
+        new QShortcut(key, this, [this, index] { select_shown_tab(index); });
     });
+}
+
+void BrowserWindow::select_shown_tab(Optional<int> index)
+{
+    auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+    auto last = static_cast<int>(tabs.size()) - 1;
+    if (last >= 0)
+        m_tabs_container->set_current_index(tabs[min(index.value_or(last), last)]);
+}
+
+bool BrowserWindow::handle_number_row_event(QKeyEvent& event)
+{
+    if (!any_of(tab_selection_modifiers(), [&](auto modifier) { return event.modifiers() == modifier; }))
+        return false;
+    auto digit = digit_of_number_row_key(event);
+    // The character that the key types may have a shortcut of its own, such as Ctrl+- to zoom out.
+    if (!digit.has_value() || Application::the().shortcuts_for_window(*this).contains(QKeySequence(event.keyCombination())))
+        return false;
+
+    event.accept();
+    if (event.type() == QEvent::KeyPress)
+        select_shown_tab(*digit == 9 ? Optional<int> {} : *digit - 1);
+    return true;
 }
 
 void BrowserWindow::update_extension_shortcuts()
@@ -2734,6 +2757,9 @@ bool BrowserWindow::eventFilter(QObject* object, QEvent* event)
             return true;
         }
     }
+    if ((event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) && widget == QApplication::focusWidget()
+        && handle_number_row_event(static_cast<QKeyEvent&>(*event)))
+        return true;
     if (!has_chrome_in_titlebar())
         return QMainWindow::eventFilter(object, event);
 

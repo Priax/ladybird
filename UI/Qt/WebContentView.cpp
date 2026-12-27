@@ -3675,6 +3675,16 @@ String extension_digit_shortcut(QKeyEvent const& event)
     });
 }
 
+Optional<int> digit_of_number_row_key(QKeyEvent const& event)
+{
+    if (event.key() >= Qt::Key_0 && event.key() <= Qt::Key_9)
+        return {};
+    auto physical_key = get_physical_key_from_qt_key_event(event);
+    if (physical_key < Web::UIEvents::Key_1 || physical_key > Web::UIEvents::Key_9 || event.modifiers().testFlag(Qt::KeypadModifier))
+        return {};
+    return physical_key - Web::UIEvents::Key_0;
+}
+
 void WebContentView::enqueue_native_event(Web::KeyEvent::Type type, QKeyEvent const& event)
 {
     auto keycode = get_keycode_from_qt_key_event(event);

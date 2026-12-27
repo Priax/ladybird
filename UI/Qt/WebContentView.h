@@ -77,6 +77,8 @@ inline constexpr auto hide_application_shortcut = Qt::CTRL | Qt::Key_H;
 #endif
 
 String extension_digit_shortcut(QKeyEvent const&);
+// Returns the digit from 1 to 9 of a key of the number row that types another character, such as with an AZERTY layout.
+Optional<int> digit_of_number_row_key(QKeyEvent const&);
 Web::UIEvents::KeyModifier get_modifiers_from_qt_key_event(QKeyEvent const&);
 
 class CrashOverlayUrlLabel;
