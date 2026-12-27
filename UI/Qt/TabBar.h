@@ -183,7 +183,7 @@ public:
     bool are_in_same_panel(Tab const&, Tab const&) const;
     // The tab to select as the current one closes, so that the selection stays in its panel, or -1 for any.
     int tab_to_select_after_closing(int index) const;
-    // The tabs that keyboard shortcuts step through: those that the strip shows.
+    // The tabs that the strip shows, in order, for keyboard shortcuts.
     QList<int> shown_tabs() const;
     void set_opener_of_inserted_tab(Tab const* opener) { m_opener_of_inserted_tab = opener; }
 

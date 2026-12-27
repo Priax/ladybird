@@ -369,6 +369,8 @@ private:
     };
     bool close_tab(int index, SessionStore::KeepForReopening, CloseForExtension = CloseForExtension::No);
     class TabCloseOperation;
+    // The loaded tabs that the strip shows. Unloaded ones are left out, since selecting a tab loads it.
+    QList<int> tabs_to_step_through() const;
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;

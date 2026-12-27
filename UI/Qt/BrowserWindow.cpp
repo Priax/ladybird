@@ -2543,12 +2543,19 @@ void BrowserWindow::focus_page()
         m_current_tab->view().setFocus(Qt::ShortcutFocusReason);
 }
 
+QList<int> BrowserWindow::tabs_to_step_through() const
+{
+    auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+    tabs.removeIf([this](int index) { return !m_tabs_container->tab(index)->is_loaded(); });
+    return tabs;
+}
+
 void BrowserWindow::open_next_tab()
 {
     if (m_tabs_container->count() <= 1)
         return;
 
-    auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+    auto tabs = tabs_to_step_through();
     if (tabs.isEmpty())
         return;
     auto next = tabs.indexOf(m_tabs_container->current_index()) + 1;
@@ -2560,7 +2567,7 @@ void BrowserWindow::open_previous_tab()
     if (m_tabs_container->count() <= 1)
         return;
 
-    auto tabs = m_tabs_container->tab_bar()->shown_tabs();
+    auto tabs = tabs_to_step_through();
     if (tabs.isEmpty())
         return;
     auto position = tabs.indexOf(m_tabs_container->current_index());
