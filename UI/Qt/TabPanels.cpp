@@ -122,7 +122,7 @@ TabPanelStrip::TabPanelStrip(TabBar& tab_bar, QWidget* parent)
 void TabPanelStrip::report_items()
 {
     if (auto items = painted_items(); QAccessible::isActive() && items != m_announced_items) {
-        m_announced_items = items;
+        m_announced_items = std::move(items);
         painted_items_changed(*this);
     }
 }
