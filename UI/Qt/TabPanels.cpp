@@ -18,7 +18,6 @@
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -81,13 +80,6 @@ static void add_color_menu(QMenu& menu, QColor const& current, bool allows_none,
         add("None", {});
     for (auto const& entry : OUTLINE_COLORS)
         add(entry.name, QColor::fromRgb(entry.color));
-}
-
-static QString ask_for_text(QWidget& parent, QString const& title, QString const& label, QString const& text)
-{
-    bool accepted = false;
-    auto answer = QInputDialog::getText(parent.window(), title, label, QLineEdit::Normal, text, &accepted);
-    return accepted ? answer.trimmed() : QString {};
 }
 
 static QColor next_group_color(TabOutline const& outline)
@@ -240,12 +232,11 @@ void TabPanelStrip::activate(int panel)
 
 void TabPanelStrip::add_panel()
 {
-    auto look = ask_for_panel(*this, "New panel");
-    if (!look.has_value())
-        return;
-    auto panel = m_tab_bar.outline().add_panel(look->name, look->icon, look->color);
-    m_focused_item = panel;
-    activate(panel);
+    ask_for_panel(*this, "New panel", "Create", {}, PanelDialogFocus::Name, [this](auto const& look) {
+        auto panel = m_tab_bar.outline().add_panel(look.name, look.icon, look.color);
+        m_focused_item = panel;
+        activate(panel);
+    });
 }
 
 void TabPanelStrip::edit_panel(int id, PanelDialogFocus focus)
@@ -253,17 +244,18 @@ void TabPanelStrip::edit_panel(int id, PanelDialogFocus focus)
     auto const* panel = m_tab_bar.outline().panel(id);
     if (!panel)
         return;
-    auto look = ask_for_panel(*this, "Edit panel", *panel, focus);
-    // NB: The panel can go while the dialog is open.
-    panel = m_tab_bar.outline().panel(id);
-    if (!look.has_value() || !panel)
-        return;
-    auto edited = *panel;
-    edited.name = look->name;
-    edited.icon = look->icon;
-    edited.color = look->color;
-    m_tab_bar.outline().update_panel(edited);
-    m_tab_bar.outline_changed();
+    ask_for_panel(*this, "Edit panel", "Save", *panel, focus, [this, id](auto const& look) {
+        // NB: The panel can go while the dialog is open.
+        auto const* panel = m_tab_bar.outline().panel(id);
+        if (!panel)
+            return;
+        auto edited = *panel;
+        edited.name = look.name;
+        edited.icon = look.icon;
+        edited.color = look.color;
+        m_tab_bar.outline().update_panel(edited);
+        m_tab_bar.outline_changed();
+    });
 }
 
 Optional<ToolTipContent> TabPanelStrip::tooltip_at(QPoint position) const
@@ -953,8 +945,9 @@ void fill_panels_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
     }
     menu.addSeparator();
     QObject::connect(menu.addAction("&New Panel…"), &QAction::triggered, &tab_bar, [&tab_bar, tabs] {
-        if (auto look = ask_for_panel(tab_bar, "New panel"))
-            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(look->name, look->icon, look->color));
+        ask_for_panel(tab_bar, "New panel", "Create", {}, PanelDialogFocus::Name, [&tab_bar, tabs](auto const& look) {
+            tab_bar.move_to_panel(tabs, tab_bar.outline().add_panel(look.name, look.icon, look.color));
+        });
     });
 }
 
@@ -985,8 +978,9 @@ void fill_groups_menu(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const
 
 void ask_for_group(TabBar& tab_bar, QList<TabOutline::Key> const& tabs)
 {
-    if (auto name = ask_for_text(tab_bar, "New group", "Name:", {}); !name.isEmpty())
+    ask_for_group_name(tab_bar, "New group", "Create", {}, [&tab_bar, tabs](auto const& name) {
         tab_bar.create_group_with(tabs, name, next_group_color(tab_bar.outline()));
+    });
 }
 
 void rename_group(TabBar& tab_bar, int id)
@@ -994,15 +988,16 @@ void rename_group(TabBar& tab_bar, int id)
     auto const* group = tab_bar.outline().group(id);
     if (!group)
         return;
-    auto name = ask_for_text(tab_bar, "Rename group", "Name:", group->name);
-    // NB: The group can go while the dialog is open.
-    group = tab_bar.outline().group(id);
-    if (name.isEmpty() || !group)
-        return;
-    auto renamed = *group;
-    renamed.name = name;
-    tab_bar.outline().update_group(renamed);
-    tab_bar.outline_changed();
+    ask_for_group_name(tab_bar, "Rename group", "Rename", group->name, [&tab_bar, id](auto const& name) {
+        // NB: The group can go while the dialog is open.
+        auto const* group = tab_bar.outline().group(id);
+        if (!group)
+            return;
+        auto renamed = *group;
+        renamed.name = name;
+        tab_bar.outline().update_group(renamed);
+        tab_bar.outline_changed();
+    });
 }
 
 static void add_new_window_action(QMenu& menu, TabBar& tab_bar, QList<TabOutline::Key> const& tabs)

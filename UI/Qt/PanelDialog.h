@@ -5,7 +5,7 @@
 #include <QColor>
 #include <QString>
 
-#include <optional>
+#include <functional>
 
 class QWidget;
 
@@ -23,7 +23,11 @@ enum class PanelDialogFocus : quint8 {
     Icon,
 };
 
-// Asks for the name, the color and the icon of a panel, starting from those it has. Returns nothing if the user cancels.
-std::optional<PanelLook> ask_for_panel(QWidget& parent, QString const& title, TabOutline::Panel const& = {}, PanelDialogFocus = PanelDialogFocus::Name);
+// Asks for the name, the color and the icon of a panel, starting from those it has. Calls `on_accept` unless the user
+// cancels.
+void ask_for_panel(QWidget& parent, QString const& title, QString const& accept_text, TabOutline::Panel const&, PanelDialogFocus, std::function<void(PanelLook const&)> on_accept);
+
+// Asks for the name of a group. Calls `on_accept` unless the user cancels.
+void ask_for_group_name(QWidget& parent, QString const& title, QString const& accept_text, QString const& name, std::function<void(QString const&)> on_accept);
 
 }
