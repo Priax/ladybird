@@ -86,6 +86,7 @@ add_library(ladybird_impl STATIC
     SystemPrompt.cpp
     Tab.cpp
     TabBar.cpp
+    TabBarOutline.cpp
     TabOutline.cpp
     PanelDialog.cpp
     PanelIcons.cpp
