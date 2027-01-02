@@ -217,6 +217,13 @@ bool TabPanelStrip::is_more_button_at(QPoint position) const
     return cell >= 0 && cells()[cell] == MORE_PANELS_ITEM;
 }
 
+bool TabPanelStrip::opens_more_panels_menu(PaintedItems::Id item) const
+{
+    if (item == MORE_PANELS_ITEM)
+        return true;
+    return !m_expanded && item == m_tab_bar.outline().active_panel() && !m_tab_bar.tab_widget()->can_expand_vertical_tabs_on_hover();
+}
+
 void TabPanelStrip::set_drop_panel(int panel)
 {
     if (m_drop_panel == panel)
@@ -531,15 +538,13 @@ void TabPanelStrip::mousePressEvent(QMouseEvent* event)
     if (event->button() != Qt::LeftButton)
         return;
     auto panel = panel_at(event->pos());
-    if (!panel) {
+    if (!panel || !m_expanded) {
         act_on_painted_item(cells()[cell], PaintedItems::Action::Press);
         return;
     }
-    if (m_expanded) {
-        m_pressed_panel = panel;
-        m_press_position = event->pos();
-        m_press_offset = event->pos() - cell_rect(cell).topLeft();
-    }
+    m_pressed_panel = panel;
+    m_press_position = event->pos();
+    m_press_offset = event->pos() - cell_rect(cell).topLeft();
     activate(panel);
 }
 
@@ -649,7 +654,7 @@ void TabPanelStrip::act_on_painted_item(PaintedItems::Id id, PaintedItems::Actio
         show_menu(static_cast<int>(id), mapToGlobal(cell_rect(std::max(0, static_cast<int>(cells().indexOf(id)))).center()));
     else if (id == NEW_PANEL_ITEM)
         add_panel();
-    else if (id == MORE_PANELS_ITEM)
+    else if (opens_more_panels_menu(id))
         show_more_panels_menu();
     else
         m_tab_bar.tab_widget()->keep_focus_during([&] { activate(static_cast<int>(id)); });
@@ -675,7 +680,7 @@ void TabPanelStrip::show_more_panels_menu()
     }
     menu->addSeparator();
     connect(menu->addAction("&New Panel…"), &QAction::triggered, this, &TabPanelStrip::add_panel);
-    auto button = cell_rect(static_cast<int>(items.indexOf(MORE_PANELS_ITEM)));
+    auto button = cell_rect(static_cast<int>(items.size()) - 1);
     m_tab_bar.execute_sidebar_menu(*menu, mapToGlobal(button.bottomLeft() + QPoint(0, 4)));
 }
 

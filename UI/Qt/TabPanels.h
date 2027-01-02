@@ -93,6 +93,8 @@ private:
     bool overflows() const;
     // The items that the strip has room for, in order.
     QList<PaintedItems::Id> cells() const;
+    // The active panel also opens the menu, in a collapsed sidebar that doesn't open on hover.
+    bool opens_more_panels_menu(PaintedItems::Id) const;
     void update_height();
     void report_items();
     void show_more_panels_menu();
