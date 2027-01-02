@@ -197,6 +197,20 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
         QObject::connect(view_menu, &QMenu::aboutToShow, view_menu, [this]() {
             auto* tab = Application::the().active_tab();
             m_stop_action->setEnabled(tab && tab->view().is_loading());
+
+            auto* window = active_window_if_any();
+            auto* tab_bar = window ? window->tab_widget().tab_bar() : nullptr;
+            auto shows_panels = window && window->tab_widget().panel_strip()->isVisible();
+            m_open_next_panel_action->setEnabled(tab_bar && tab_bar->can_step_panels());
+            m_open_previous_panel_action->setEnabled(tab_bar && tab_bar->can_step_panels());
+            m_new_panel_action->setEnabled(shows_panels);
+            m_edit_panel_action->setEnabled(shows_panels);
+            m_group_tabs_action->setEnabled(tab_bar && !tab_bar->tabs_to_group().isEmpty());
+        });
+        // NB: A disabled action loses its shortcut, and what these depend on can change while the menu is closed.
+        QObject::connect(view_menu, &QMenu::aboutToHide, view_menu, [this]() {
+            for (auto* action : { m_open_next_panel_action, m_open_previous_panel_action, m_new_panel_action, m_edit_panel_action, m_group_tabs_action })
+                action->setEnabled(true);
         });
         view_menu->addSeparator();
 

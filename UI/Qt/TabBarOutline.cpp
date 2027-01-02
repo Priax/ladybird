@@ -160,12 +160,19 @@ void TabBar::set_row_folded(int row, bool folded)
     painted_item_fold_changed(*this, static_cast<PaintedItems::Id>(key));
 }
 
-void TabBar::group_selected_tabs()
+QList<TabOutline::Key> TabBar::tabs_to_group() const
 {
+    if (tab_layout() == TabLayout::Horizontal)
+        return {};
     auto tabs = selected_tabs();
     if (auto* current = m_tab_widget ? m_tab_widget->tab(currentIndex()) : nullptr; tabs.isEmpty() && current && !current->is_pinned())
         tabs.append(outline_key(current));
-    if (!tabs.isEmpty() && tab_layout() != TabLayout::Horizontal)
+    return tabs;
+}
+
+void TabBar::group_selected_tabs()
+{
+    if (auto tabs = tabs_to_group(); !tabs.isEmpty())
         ask_for_group(*this, tabs);
 }
 
@@ -411,9 +418,14 @@ void TabBar::switch_to_panel(int panel, SelectLastTab select)
         m_select_last_tab_timer->start();
 }
 
+bool TabBar::can_step_panels() const
+{
+    return tab_layout() != TabLayout::Horizontal && m_outline.panels().size() > 1;
+}
+
 void TabBar::step_panel(int step, StepsAround steps_around)
 {
-    if (tab_layout() == TabLayout::Horizontal)
+    if (!can_step_panels())
         return;
     auto const& panels = m_outline.panels();
     auto count = static_cast<int>(panels.size());

@@ -155,6 +155,7 @@ public:
         No,
         Yes,
     };
+    bool can_step_panels() const;
     void step_panel(int step, StepsAround);
     // Moves the branches of tabs to the end of a panel.
     void move_to_panel(QList<TabOutline::Key> const&, int panel);
@@ -170,7 +171,9 @@ public:
     QList<TabOutline::Key> tabs_in_group(int group) const;
     void close_tabs(QList<TabOutline::Key> const&);
     void move_tabs_to_new_window(QList<TabOutline::Key> const&);
-    // Asks for the name of a group for the selected tabs, or for the current one.
+    // Returns the selected tabs, or the current one, or nothing if they can't be grouped.
+    QList<TabOutline::Key> tabs_to_group() const;
+    // Asks for the name of a group for them.
     void group_selected_tabs();
     // Vertical tabs can be used with the keyboard once they have the focus, unless the panel is empty.
     bool takes_keyboard_focus() const;
